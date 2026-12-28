@@ -1,6 +1,7 @@
 data/*.db
 data/*.db-wal
 data/*.db-shm
+data/backups/
 node_modules/
 .DS_Store
 data/*-stage.json

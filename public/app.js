@@ -9,6 +9,9 @@ import {
   matches,
   preferenceScore,
 } from "./discovery.js";
+import { feedTabs, feedSkeleton, emptyFeed, feedCard } from "./home.js";
+import { profilePage, settingsPage, visitsPage } from "./profile.js";
+import { checkinPanel, readPhoto } from "./checkin.js";
 const state = {
   vibe: "any",
   region: "",
@@ -627,14 +630,15 @@ function renderQueue() {
 }
 function switchTab(tab, h = "") {
   if (tab === "create") {
-    switchTab("explore");
-    $("add").click();
+    $("create-sheet").showModal();
     return;
   }
   const social = [
     "home",
     "saved",
     "profile",
+    "settings",
+    "visits",
     "notifications",
     "thread",
   ].includes(tab);
@@ -969,6 +973,7 @@ function extras(p) {
    .filter((r) => r[1])
    .map(([k, x]) => "<p>" + k + " · " + E(x) + "</p>")
    .join("")}
+ ${account ? checkinPanel(id) : ""}
  ${postComposer(p)}
  ${communityPanel(p)}
  <details><summary>Save to a list & private notes</summary>
@@ -1457,37 +1462,14 @@ function placeLink(id, name) {
   return control("place", name + " ↗", id);
 }
 function person(p, own = false) {
-  const h = p.handle;
-  return `<section class="socialcard"><div class="identity">${portrait(p)}<div><h2>${E(p.name || h)}</h2>@${h} · ${p.private ? "Private" : "Public"}</div></div><p>${E(p.city)}</p><p>${E(p.bio)}</p>
- ${own ? "" : control(p.relation ? "unfollow" : "follow", p.relation === "pending" ? "Cancel request" : p.relation ? "Unfollow" : p.private ? "Request to follow" : "Follow", h) + control("report", "Report", h) + control("block", "Block", h)}
- ${p.locked ? "<p>Only approved followers can see this profile.</p>" : "<h3>Shared favorites</h3>" + (p.favorites.map((x) => placeLink(x.place, x.name)).join("") || "<p>No shared favorites yet.</p>")}</section>`;
+  return profilePage(p, { own, E, portrait, placeLink, control, member });
 }
 function settings() {
-  const { user: p, links, followers } = account;
-  const group = (kind) => links.filter((x) => x.kind === kind);
-  return (
-    person(p, true) +
-    `<section class="socialcard"><h3>Edit profile</h3>
- <form id="settings"><label>Display name<input name="name" maxlength="50" value="${E(p.name)}"></label>
- <label>Neighborhood or city<input name="city" maxlength="64" value="${E(p.city)}"></label>
- <label>Bio<textarea name="bio" maxlength="300">${E(p.bio)}</textarea></label>
- <label><input type="checkbox" name="private" ${p.private ? "checked" : ""}> Private profile</label><p>Public profiles are visible to signed-in members. Private profiles require approval. Notes always stay private.</p>
- <button class="primary">Save profile</button></form>
- <form id="avatar"><label>Profile photo · JPEG, PNG or WebP up to 5 MB<input type="file" name="photo" accept="image/jpeg,image/png,image/webp" required></label><button>Upload photo</button></form></section>
- <section class="socialcard"><h3>Following · ${group("follow").length}</h3>${group(
-   "follow",
- )
-   .map((x) => member(x.target))
-   .join("")}
- <h3>Followers & requests</h3>${followers.map((x) => "<div>" + member(x.owner) + (x.kind === "pending" ? control("accept", "Approve", x.owner) : "") + control("remove", x.kind === "pending" ? "Decline" : "Remove", x.owner) + "</div>").join("") || "No followers yet"}
- <h3>Blocked</h3>${
-   group("block")
-     .map((x) => control("unblock", "Unblock @" + x.target, x.target))
-     .join("") || "No blocked accounts"
- }</section>
- <section class="socialcard"><h3>Account security</h3><details><summary>Change passphrase and revoke other sessions</summary><form id="password"><label>Current passphrase<input required type="password" name="current" autocomplete="current-password"></label><label>New passphrase<input required minlength="15" maxlength="128" type="password" name="password" autocomplete="new-password"></label><button>Change passphrase</button></form></details>${control("logout", "Sign out")}</section>`
-  );
+  return settingsPage(account, { E, portrait, member, control });
 }
+let feedMode = "foryou";
+let feedBefore = "";
+let nearbyLocationAsked = false;
 async function network(tab, h = "") {
   const version = ++socialVersion;
   const root = $("network");
@@ -1527,41 +1509,25 @@ async function network(tab, h = "") {
       html =
         control("notifications", "← Notifications") +
         wall("id=" + encodeURIComponent(h));
+    else if (tab === "settings") html = settings();
+    else if (tab === "visits") {
+      const visits = await api("visits");
+      html = visitsPage(visits, { E, relativeDate, placeLink });
+      queueMicrotask(() => drawVisitMap(visits.places));
+    }
     else if (tab === "profile") {
-      html = h
-        ? control("home", "← People") +
-          person(await api("profile?user=" + encodeURIComponent(h)))
-        : settings();
-      html +=
-        "<h2>Place posts</h2>" +
-        wall("owner=" + encodeURIComponent(h || account.user.handle));
-    } else if (tab === "home") {
-      const [{ items }, { users }] = await Promise.all([
-        api("feed"),
-        api("people"),
-      ]);
+      const profile = h
+        ? await api("profile?user=" + encodeURIComponent(h))
+        : account.user;
       html =
-        '<p class="eyebrow">From your community</p><h1>Following</h1><p>Open a place to share a photo or comment.</p>' +
-        control("explore", "Find a place") +
-        wall("") +
-        "<h2>Shared favorites</h2>" +
-        (items
-          .map(
-            (x) =>
-              '<section class="socialcard">' +
-              member(x.owner) +
-              " shared a favorite · " +
-              E(relativeDate(x.updated)) +
-              "<br>" +
-              placeLink(x.place, x.name) +
-              "</section>",
-          )
-          .join("") ||
-          "<p>Follow people to see the places they share here.</p>") +
-        '<section class="socialcard"><h2>Find people</h2><form id="find"><input name="query" aria-label="Username" placeholder="Search usernames"><button>Search</button></form><div id="matches">' +
-        (users.map((x) => member(x.handle)).join("") ||
-          "No other members yet.") +
-        "</div></section>";
+        (h ? control("home", "← People") : "") +
+        person(profile, !h) +
+        (profile.locked
+          ? ""
+          : "<h2>Place posts</h2>" +
+            wall("owner=" + encodeURIComponent(h || account.user.handle)));
+    } else if (tab === "home") {
+      html = await renderHome();
     }
     if (version === socialVersion) {
       root.innerHTML = html;
@@ -1574,6 +1540,56 @@ async function network(tab, h = "") {
 }
 function wall(scope) {
   return `<div class="wall" data-scope="${E(scope)}" aria-live="polite">Loading posts…</div>`;
+}
+function feedParams(before = "") {
+  const params = new URLSearchParams({ mode: feedMode });
+  if (state.region) params.set("region", state.region);
+  if (feedMode === "nearby" && state.userLocation) {
+    params.set("lat", state.userLocation.lat.toFixed(4));
+    params.set("lon", state.userLocation.lon.toFixed(4));
+  }
+  if (before) params.set("before", before);
+  return params;
+}
+function requestNearbyLocation() {
+  return new Promise((resolve) => {
+    if (!navigator.geolocation) {
+      showToast("Location is not available in this browser", true);
+      return resolve(null);
+    }
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) => {
+        state.userLocation = {
+          lat: coords.latitude,
+          lon: coords.longitude,
+        };
+        resolve(state.userLocation);
+      },
+      () => {
+        showToast("We could not access your location", true);
+        resolve(null);
+      },
+      { enableHighAccuracy: false, timeout: 8000 },
+    );
+  });
+}
+async function renderHome(before = "") {
+  if (feedMode === "nearby" && !state.userLocation && !nearbyLocationAsked) {
+    nearbyLocationAsked = true;
+    await requestNearbyLocation();
+  }
+  const data = await api("home?" + feedParams(before));
+  feedBefore = data.next || "";
+  const helpers = { E, relativeDate, portrait, placeLink, member };
+  return `<p class="eyebrow">Social discovery</p><h1>Home</h1>
+    ${feedTabs(feedMode)}
+    <div id="feed-list">${
+      data.cards.length
+        ? data.cards.map((card) => feedCard(card, helpers)).join("")
+        : emptyFeed(feedMode, data.coldStart, data)
+    }</div>
+    ${data.more ? `<button type="button" data-feed-more="${E(String(data.next || ""))}">Load more</button>` : ""}
+    <section class="socialcard"><h2>Find people</h2><form id="find"><input name="query" aria-label="Username" placeholder="Search usernames"><button>Search</button></form><div id="matches"></div></section>`;
 }
 function postComposer(p) {
   if (!account)
@@ -1812,7 +1828,8 @@ function setupPosts() {
           id,
           liked: btn.getAttribute("aria-pressed") !== "true",
         });
-        await refreshCard(card);
+        if (card.closest("#feed-list")) switchTab("home");
+        else await refreshCard(card);
       } else {
         if (
           !confirm(
@@ -1823,8 +1840,11 @@ function setupPosts() {
         )
           return;
         await api(d.interact, { owner, id: Number(d.reply || id) });
-        if (d.reply) await refreshCard(card);
-        else await loadWall(card.closest(".wall"));
+        if (d.reply) {
+          if (card.closest("#feed-list")) switchTab("home");
+          else await refreshCard(card);
+        } else if (card.closest(".wall")) await loadWall(card.closest(".wall"));
+        else switchTab("home");
         checkAlerts();
       }
     } catch (err) {
@@ -1834,8 +1854,151 @@ function setupPosts() {
     }
   });
 }
+function drawVisitMap(places) {
+  const el = $("visit-map");
+  if (!el || !window.L || !places?.length) return;
+  const map = L.map(el, { zoomControl: false }).setView(
+    [places[0].lat, places[0].lon],
+    11,
+  );
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19,
+    attribution: "&copy; OpenStreetMap",
+  }).addTo(map);
+  const bounds = [];
+  for (const place of places) {
+    L.circleMarker([place.lat, place.lon], { radius: 7, color: "#315d45" })
+      .addTo(map)
+      .bindTooltip(place.name);
+    bounds.push([place.lat, place.lon]);
+  }
+  if (bounds.length) map.fitBounds(bounds, { padding: [20, 20] });
+  setTimeout(() => map.invalidateSize(), 0);
+}
 function socialUI() {
   $("checks").onclick = () => switchTab("queue");
+  $("create-sheet").addEventListener("close", () => {
+    const choice = $("create-sheet").returnValue;
+    if (choice === "place") {
+      switchTab("explore");
+      $("add").click();
+    } else if (choice === "post" || choice === "photo" || choice === "checkin") {
+      switchTab("explore");
+      showToast(
+        choice === "checkin"
+          ? "Open a place, then use Check in. Visits stay private."
+          : "Open a place to share a post or photo.",
+      );
+    } else if (choice === "event" || choice === "collection") {
+      showToast(
+        choice === "event"
+          ? "Open a place to add a gathering. Full event tools arrive in the next milestone."
+          : "Name a list from a place’s save menu. Shared collections arrive in the next milestone.",
+      );
+    }
+  });
+  document.addEventListener("click", async (e) => {
+    const feedBtn = e.target.closest("[data-feed],[data-feed-refresh],[data-feed-more],[data-save-place],[data-share-post],[data-report-post],[data-share-visit],[data-nearby-locate]");
+    if (!feedBtn) return;
+    try {
+      if (feedBtn.dataset.feed) {
+        feedMode = feedBtn.dataset.feed;
+        return switchTab("home");
+      }
+      if (feedBtn.dataset.nearbyLocate !== undefined) {
+        nearbyLocationAsked = true;
+        await requestNearbyLocation();
+        return switchTab("home");
+      }
+      if (feedBtn.dataset.feedRefresh !== undefined) return switchTab("home");
+      if (feedBtn.dataset.feedMore) {
+        const data = await api("home?" + feedParams(feedBtn.dataset.feedMore));
+        const helpers = { E, relativeDate, portrait, placeLink, member };
+        feedBtn.insertAdjacentHTML(
+          "beforebegin",
+          data.cards.map((card) => feedCard(card, helpers)).join(""),
+        );
+        if (data.more) feedBtn.dataset.feedMore = data.next || "";
+        else feedBtn.remove();
+        return;
+      }
+      if (!account) return switchTab("profile");
+      if (feedBtn.dataset.savePlace) {
+        save(feedBtn.dataset.savePlace, "Favorites");
+        showToast("Saved to Favorites");
+        return;
+      }
+      if (feedBtn.dataset.sharePost) {
+        await navigator.clipboard.writeText(
+          location.origin + "/?place=" + encodeURIComponent(feedBtn.dataset.place),
+        );
+        showToast("Post link copied");
+        return;
+      }
+      if (feedBtn.dataset.reportPost) {
+        const reason = prompt("Why should we review this post?");
+        if (!reason) return;
+        await api("report-content", {
+          type: "post",
+          target: feedBtn.dataset.reportPost,
+          category: "other",
+          reason,
+        });
+        showToast("Report sent for review");
+        return;
+      }
+      if (feedBtn.dataset.shareVisit) {
+        const visits = await api("visits");
+        const visit = visits.items.find(
+          (item) => String(item.id) === feedBtn.dataset.shareVisit,
+        );
+        if (!visit) return;
+        await api("share-checkin", {
+          owner: account.user.handle,
+          id: visit.id,
+          shared: true,
+        });
+        await api(
+          "post",
+          {
+            owner: account.user.handle,
+            place: visit.place,
+            body: visit.note || "Shared a visit.",
+          },
+          201,
+        );
+        showToast("Visit shared as a post");
+      }
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+  document.addEventListener("submit", async (e) => {
+    if (!e.target.matches(".checkin-form")) return;
+    e.preventDefault();
+    if (!account) return switchTab("profile");
+    const form = e.target;
+    const data = new FormData(form);
+    try {
+      await api("checkin", {
+        owner: account.user.handle,
+        place: form.dataset.place,
+        note: data.get("note"),
+        rating: data.get("rating") ? Number(data.get("rating")) : null,
+        photo: await readPhoto(form.querySelector("[name=photo]").files[0]),
+        answers: {
+          crowd: data.get("crowd"),
+          atmosphere: data.get("atmosphere"),
+          seating: data.get("seating"),
+          fit: data.get("fit"),
+        },
+      });
+      form.reset();
+      showToast("Private check-in saved");
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
   $("network").onsubmit = async (e) => {
     if (e.target.matches(".reply-form")) return;
     e.preventDefault();
@@ -1858,9 +2021,37 @@ function socialUI() {
         await session();
         authMode = "login";
       }
-      if (form.id === "settings")
-        await api("edit", { ...b, private: !!b.private });
+      if (form.id === "settings") {
+        const visibility = {};
+        for (const key of [
+          "bio",
+          "city",
+          "activities",
+          "neighborhoods",
+          "featured",
+          "badges",
+          "photos",
+          "stats",
+        ])
+          visibility[key] = !!form.querySelector(`[name=vis-${key}]`)?.checked;
+        await api("edit", {
+          ...b,
+          private: !!b.private,
+          activities: String(b.activities || "")
+            .split(",")
+            .map((x) => x.trim())
+            .filter(Boolean),
+          neighborhoods: String(b.neighborhoods || "")
+            .split(",")
+            .map((x) => x.trim())
+            .filter(Boolean),
+          featured: account.user.featured?.map((x) => x.place) || [],
+          visibility,
+        });
+        await session();
+      }
       if (form.id === "avatar") await api("avatar", b.photo);
+      if (form.id === "cover") await api("cover", b.photo);
       if (form.id === "password") await api("password", b);
       showToast(form.id === "credentials" ? "Signed in" : "Changes saved");
       switchTab("profile");
@@ -1884,7 +2075,13 @@ function socialUI() {
         switchTab("profile", h);
         return;
       }
-      if (act === "home" || act === "explore" || act === "notifications")
+      if (
+        act === "home" ||
+        act === "explore" ||
+        act === "notifications" ||
+        act === "settings" ||
+        act === "visits"
+      )
         return switchTab(act);
       if (act === "place") {
         switchTab("explore");

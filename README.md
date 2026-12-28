@@ -27,10 +27,24 @@ node src/catalog.js
 npm start
 ```
 
-The default server uses data/catalog.db. Repeat the import sequence to refresh it. The old demo remains separate in data/thirdplace.db. The catalog importer expects complete snapshots and hides missing records pending review. Imported hours and Wi-Fi are map observations, not evidence that a location is currently open or allows laptop use. Data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), ODbL.
+`npm start` serves `data/discovery-phase3.db` when that Phase 3 copy exists, otherwise `data/catalog.db`. The original populated catalog stays in `data/discovery.db` and is not opened for writes. Repeat the import sequence to refresh a pipeline catalog. The old demo remains separate in data/thirdplace.db. The catalog importer expects complete snapshots and hides missing records pending review. Imported hours and Wi-Fi are map observations, not evidence that a location is currently open or allows laptop use. Data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), ODbL.
 ## Local review
 
-Run `node src/cli.js serve --port 3015 --db data/review.db` for the separate review copy. Browser lists and notes are local to the origin. For a fresh checkout use the import commands above. The Overture release is pinned and may need updating when archived.
+The populated local catalog is `data/discovery.db`. Phase 3 work uses a migrated copy so the original file stays untouched:
+
+```bash
+node src/cli.js serve --port 3016 --db data/discovery-phase3.db
+```
+
+Keep `data/discovery.db` and `data/backups/` out of Git. Schema changes run through `src/migrate.js` when the server opens a database. Roll back by serving the original file or a verified backup from `data/backups/`.
+
+Run `node src/cli.js serve --port 3015 --db data/review.db` for the earlier review copy. Browser lists and notes are local to the origin. For a fresh checkout use the import commands above. The Overture release is pinned and may need updating when archived.
+
+### Phase 3A
+
+Home now has For You, Following, and Nearby feeds. Nearby uses a coarse browser location when available, otherwise the selected Explore region. Profiles are separate from account settings, with visibility controls, badges, and a private visit history. Check-ins are private by default. Reputation rewards useful contributions and never overrides contradictory place evidence.
+
+Phase 3B will add collaborative collections, expanded events, and location galleries. Phase 3C will add the moderation dashboard, richer notifications, and scheduled freshness jobs.
 
 Run `node src/moderate.js data/review.db` to list pending suggestions. Append a numeric submission ID and published, duplicate or rejected to decide. Publishing a closure or duplicate report hides the target listing. Corrections require manual review. Initial answers stay in the review record.
 

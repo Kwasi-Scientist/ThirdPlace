@@ -1,5 +1,11 @@
 import { posts } from "./posts.js";
 import { discovery } from "./atmosphere.js";
+import { migrate } from "./migrate.js";
+import { reputation } from "./reputation.js";
+import { checkins } from "./checkins.js";
+import { feed } from "./feed.js";
+import { profiles } from "./profiles.js";
+import { processImage } from "./media.js";
 import argon from "argon2";
 import sharp from "sharp";
 import { randomBytes, createHash } from "node:crypto";
@@ -23,10 +29,15 @@ export function social(store) {
  CREATE TABLE IF NOT EXISTS saves(owner TEXT,place TEXT,lists TEXT,note TEXT,shared INTEGER,updated INTEGER,PRIMARY KEY(owner,place));
  CREATE TABLE IF NOT EXISTS flags(owner TEXT,target TEXT,reason TEXT,created INTEGER,PRIMARY KEY(owner,target));
  `);
+  const updates = posts(db);
+  migrate(db);
   const run = (sql, ...args) => db.prepare(sql).run(...args),
     one = (sql, ...args) => db.prepare(sql).get(...args),
     all = (sql, ...args) => db.prepare(sql).all(...args);
-  const updates = posts(db);
+  const reputationApi = reputation(db);
+  const checkinApi = checkins(db, reputationApi);
+  const profileApi = profiles(db, reputationApi);
+  const feedApi = feed(db, updates);
   const limits = new Map();
   function limited(key, n, now) {
     for (const [k, v] of limits) if (v.end <= now) limits.delete(k);
@@ -57,7 +68,7 @@ export function social(store) {
         cookie +
           "=" +
           value +
-          "; Path=/api/social; HttpOnly; SameSite=Strict; Max-Age=" +
+          "; Path=/; HttpOnly; SameSite=Strict; Max-Age=" +
           age +
           (tls ? "; Secure" : ""),
       );
@@ -77,7 +88,14 @@ export function social(store) {
         "SELECT place,name FROM saves JOIN places ON place=place_id WHERE owner=? AND shared=1 AND status IN ('active','unverified') ORDER BY updated DESC",
         h,
       );
-      return { ...p, relation, favorites };
+      const extra = profileApi.extras(h, me, false);
+      if (me !== h) {
+        if (!extra.shown.bio) p.bio = "";
+        if (!extra.shown.city) p.city = "";
+        if (!extra.shown.photos) p.photo = 0;
+      }
+      delete extra.shown;
+      return { ...p, relation, favorites, ...extra };
     };
     if (req.method === "GET") {
       const h = clean(url.searchParams.get("user"), 24);
@@ -130,6 +148,46 @@ export function social(store) {
         const r = info.mine.get(url.searchParams.get("place") ?? "", me);
         return ok({ vote: r ? { ...r, tags: JSON.parse(r.tags) } : null });
       }
+      if (action === "home") {
+        const mode = ["foryou", "following", "nearby"].includes(
+          url.searchParams.get("mode"),
+        )
+          ? url.searchParams.get("mode")
+          : "foryou";
+        return ok(
+          feedApi.home({
+            me,
+            mode,
+            region: url.searchParams.get("region") || "",
+            lat: url.searchParams.get("lat"),
+            lon: url.searchParams.get("lon"),
+            before: url.searchParams.get("before"),
+            now,
+          }),
+        );
+      }
+      if (action === "visits") return ok(checkinApi.list(me));
+      if (action === "checkin-photo") {
+        const photo = checkinApi.photo(url.searchParams.get("id"), me);
+        if (!photo) return fail(404, "Photo unavailable");
+        res.writeHead(200, {
+          "Content-Type": "image/webp",
+          "Cross-Origin-Resource-Policy": "same-origin",
+        });
+        return res.end(photo);
+      }
+      if (action === "cover") {
+        const h = clean(url.searchParams.get("user") || me, 24);
+        const p = profile(h);
+        if (!p || p.locked) return fail(404, "Cover unavailable");
+        const cover = profileApi.cover(h);
+        if (!cover) return fail(404, "Cover unavailable");
+        res.writeHead(200, {
+          "Content-Type": "image/webp",
+          "Cross-Origin-Resource-Policy": "same-origin",
+        });
+        return res.end(cover);
+      }
       if (action === "people") {
         const users = all(
           "SELECT handle FROM members WHERE handle<>? AND instr(handle,?)>0 ORDER BY handle LIMIT 40",
@@ -150,7 +208,7 @@ export function social(store) {
       const p = profile(h);
       if (!p) return fail(404, "Profile unavailable");
       if (action === "profile") return ok(p);
-      if (action === "avatar" && p.photo) {
+      if (action === "avatar" && p.photo && (me === h || profileApi.extras(h, me, false).shown?.photos !== false)) {
         res.writeHead(200, { "Content-Type": "image/webp" });
         return res.end(
           one("SELECT avatar FROM members WHERE handle=?", h).avatar,
@@ -188,6 +246,23 @@ export function social(store) {
           .webp({ quality: 84 })
           .toBuffer();
         run("UPDATE members SET avatar=? WHERE handle=?", avatar, me);
+        return ok();
+      } catch {
+        return fail(400, "Use a valid image under 5 MB and 20 megapixels");
+      }
+    }
+    if (action === "cover" && me) {
+      if (
+        !["image/jpeg", "image/png", "image/webp"].includes(
+          req.headers["content-type"],
+        )
+      )
+        return fail(415, "Use JPEG, PNG or WebP");
+      if (limited("photos:" + me, 12, now))
+        return fail(429, "Please try again later");
+      try {
+        const data = await read(req, 5 * 1024 * 1024, true);
+        await profileApi.saveCover(data, me);
         return ok();
       } catch {
         return fail(400, "Use a valid image under 5 MB and 20 megapixels");
@@ -277,11 +352,16 @@ export function social(store) {
         now + 7 * 86400000,
       );
       setCookie(fresh, 604800);
+      if (action === "register") reputationApi.award(h, now);
       return ok();
     }
     if (!me) return fail(401, "Sign in first");
-    if (["rate", "event", "cancel-event", "preferences"].includes(action))
-      return send(res, ...info.submit(action, b, me, now));
+    if (["rate", "event", "cancel-event", "preferences"].includes(action)) {
+      const result = info.submit(action, b, me, now);
+      if (result[0] === 200 && action === "rate")
+        reputationApi.record(me, "rating", b.place, now);
+      return send(res, ...result);
+    }
     if (
       ["post", "reply", "like", "delete-post", "delete-reply", "seen"].includes(
         action,
@@ -296,7 +376,39 @@ export function social(store) {
         );
       if (!valid()) return fail(401, "Sign in first");
       const [status, data] = await updates.write(action, b, me, now, valid);
+      if (status === 201 && action === "post") {
+        reputationApi.record(me, "post", String(data.id), now);
+        if (b.photo) reputationApi.record(me, "photo", String(data.id), now);
+      }
       return send(res, status, data);
+    }
+    if (action === "checkin")
+      return send(res, ...(await checkinApi.create(b, me, now)));
+    if (action === "share-checkin")
+      return send(res, ...checkinApi.share(b, me));
+    if (action === "report-content") {
+      const type = ["post", "photo", "account"].includes(b.type) ? b.type : "";
+      const target = typeof b.target === "string" ? b.target.slice(0, 80) : "";
+      const category = [
+        "spam",
+        "harassment",
+        "inappropriate",
+        "inaccurate",
+        "other",
+      ].includes(b.category)
+        ? b.category
+        : "other";
+      if (!type || !target) return fail(400, "Choose what to report");
+      run(
+        "INSERT OR REPLACE INTO content_flags VALUES(?,?,?,?,?,?)",
+        me,
+        type,
+        target,
+        category,
+        clean(b.reason, 500),
+        now,
+      );
+      return ok();
     }
     if (action === "logout") {
       run("DELETE FROM sessions WHERE token=?", token);
@@ -304,14 +416,7 @@ export function social(store) {
       return ok();
     }
     if (action === "edit") {
-      run(
-        "UPDATE members SET name=?,bio=?,city=?,private=? WHERE handle=?",
-        clean(b.name, 50) || me,
-        clean(b.bio, 300),
-        clean(b.city, 64),
-        Number(b.private !== false),
-        me,
-      );
+      profileApi.edit(b, me);
       return ok();
     }
     if (action === "save") {

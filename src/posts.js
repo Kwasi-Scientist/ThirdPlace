@@ -75,10 +75,14 @@ export function posts(db) {
         : params.has("owner")
           ? "owner"
           : null;
+    const visible = params.get("visible") === "1";
     const where = scope
       ? " AND p." + scope + "=?"
-      : " AND (p.owner=? OR f.kind='follow')";
+      : visible
+        ? ""
+        : " AND (p.owner=? OR f.kind='follow')";
     const before = Number(params.get("before")) || Number.MAX_SAFE_INTEGER;
+    const extra = scope ? [params.get(scope)] : visible ? [] : [me];
     const rows = all(
       "SELECT " +
         fields +
@@ -86,7 +90,7 @@ export function posts(db) {
         where +
         " AND p.id<? ORDER BY p.id DESC LIMIT 16",
       ...args,
-      scope ? params.get(scope) : me,
+      ...extra,
       before,
     );
     return {

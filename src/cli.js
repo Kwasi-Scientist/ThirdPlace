@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import {
   ingestSnapshot,
   normalizeMunicipalRecord,
@@ -6,6 +8,11 @@ import {
 import { createAppServer } from './server.js';
 import { FreshnessStore } from './store.js';
 import { syncRegion } from './sync.js';
+
+function defaultServeDb() {
+  if (existsSync('data/discovery-phase3.db')) return 'data/discovery-phase3.db';
+  return 'data/catalog.db';
+}
 
 function parseArgs(argv) {
   const [command = 'demo', ...rest] = argv;
@@ -159,7 +166,13 @@ async function runSync(flags) {
 
 function runServe(flags) {
   const port = Number(flags.port ?? 3000);
-  const dbPath = flags.db ?? 'data/catalog.db';
+  const dbPath = flags.db ?? defaultServeDb();
+  if (resolve(dbPath) === resolve('data/discovery.db')) {
+    console.error(
+      'Refusing to serve data/discovery.db because opening it would apply Phase 3 migrations to the original catalog. Use --db data/discovery-phase3.db, or restore from data/backups/.',
+    );
+    process.exit(1);
+  }
   const store = new FreshnessStore(dbPath);
   const server = createAppServer({ store, seedOnEmpty: false });
 

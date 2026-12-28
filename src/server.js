@@ -7,9 +7,33 @@ import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { formatPlaceResponse, validateVerifyPayload } from "./contracts.js";
 import { seedDefaultPlaces } from "./seed_data.js";
+import { reputation } from "./reputation.js";
+import { migrate } from "./migrate.js";
+import { createHash } from "node:crypto";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PUBLIC_DIR = resolve(__dirname, "../public");
+
+function socialHandle(store, req, now) {
+  const digest = (value) => createHash("sha256").update(value).digest("hex");
+  const cookie = "tp2_" + req.socket.localPort;
+  const raw =
+    req.headers.cookie
+      ?.split("; ")
+      .find((part) => part.startsWith(cookie + "="))
+      ?.slice(cookie.length + 1) ?? "";
+  if (!raw) return "";
+  try {
+    migrate(store.db);
+    return (
+      store.db
+        .prepare("SELECT owner FROM sessions WHERE token=? AND expires>?")
+        .get(digest(raw), now)?.owner ?? ""
+    );
+  } catch {
+    return "";
+  }
+}
 
 const MIME_TYPES = Object.freeze({
   ".html": "text/html; charset=utf-8",
@@ -79,6 +103,9 @@ export function createAppServer({
     "/app.js",
     "/discovery.js",
     "/styles.css",
+    "/home.js",
+    "/profile.js",
+    "/checkin.js",
   ]);
 
   return http.createServer(async (req, res) => {
@@ -244,7 +271,9 @@ export function createAppServer({
         }
 
         const now = nowFn();
-        const { attributeKey, value, actorId } = validation.data;
+        const sessionHandle = socialHandle(store, req, +now);
+        const { attributeKey, value } = validation.data;
+        const actorId = sessionHandle || validation.data.actorId;
 
         if (
           store.hasRecentVerification({
@@ -258,6 +287,7 @@ export function createAppServer({
           return;
         }
 
+        const previous = store.getClaim(placeId, attributeKey);
         const claim = store.applySignal({
           placeId,
           attributeKey,
@@ -266,6 +296,28 @@ export function createAppServer({
           actorId,
           observedAt: now,
         });
+        if (sessionHandle) {
+          migrate(store.db);
+          const reputationApi = reputation(store.db);
+          reputationApi.record(
+            sessionHandle,
+            "verify",
+            `${placeId}:${attributeKey}:${now}`,
+            +now,
+          );
+          reputationApi.confirmVerify(
+            sessionHandle,
+            placeId,
+            attributeKey,
+            value,
+            +now,
+          );
+          if (
+            previous &&
+            JSON.stringify(previous.value) === JSON.stringify(value)
+          )
+            reputationApi.nudgeAgreement(placeId, attributeKey, sessionHandle);
+        }
         const claims = store.getClaimsForPlace(placeId, now);
 
         sendJson(res, 200, {
