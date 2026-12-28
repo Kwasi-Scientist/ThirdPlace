@@ -1,14 +1,30 @@
 const state = {
-  region: '',
-  tab: 'explore',
+  region: "",
+  tab: "explore",
   places: [],
   queue: [],
   selectedPlaceId: null,
   selectedPlace: null,
+  search: "",
+  userLocation: null,
+  map: null,
+  markers: new Map(),
+  userMarker: null,
+  hasFitted: false,
+  loading: false,
+};
+const categoryMeta = {
+  bookstore: ["▤", "Bookstore"],
+  cafe: ["☕", "Cafe"],
+  library: ["▥", "Library"],
+  public_plaza: ["◇", "Public plaza"],
+  community_space: ["⌂", "Community space"],
+  park: ["♧", "Park"],
+  coworking_space: ["▦", "Coworking"],
 };
 
 function getActorId() {
-  const key = 'thirdplace_actor_id';
+  const key = "thirdplace_actor_id";
   let id = localStorage.getItem(key);
   if (!id) {
     id = `web-${Math.random().toString(36).slice(2, 10)}`;
@@ -16,457 +32,948 @@ function getActorId() {
   }
   return id;
 }
-
-function escapeHtml(str) {
-  return String(str ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
-
-function formatCategory(cat) {
-  return String(cat ?? '').replace(/_/g, ' ');
+function titleCase(value) {
+  return String(value ?? "")
+    .replace(/_/g, " ")
+    .replace(/\b\w/g, (m) => m.toUpperCase());
 }
-
-function formatRegionLabel(region) {
-  if (region === 'brooklyn') return 'Brooklyn';
-  if (region === 'westchester') return 'Westchester';
-  return region || 'Regional';
+function formatValue(value) {
+  if (typeof value === "boolean") return value ? "Yes" : "No";
+  return titleCase(value);
 }
-
-function overallFreshnessClass(place) {
-  if (place.status === 'suspected_closed' || place.status === 'closed') {
-    return 'suspected_closed';
-  }
+function categoryFor(place) {
+  return categoryMeta[place.category] ?? ["•", titleCase(place.category)];
+}
+function claim(place, key) {
+  return (
+    place.attributes?.[key] ??
+    (place.claims ?? []).find((item) => item.attributeKey === key) ??
+    null
+  );
+}
+function claimValue(place, key, fallback = "Not yet checked") {
+  const item = claim(place, key);
+  return item ? formatValue(item.value) : fallback;
+}
+function imported(place) {
+  return (
+    place.status === "unverified" &&
+    !place.claims.some((c) => c.sourceType === "user_micro_verify")
+  );
+}
+function freshnessClass(place) {
+  if (imported(place)) return "unverified";
+  if (["suspected_closed", "closed"].includes(place.status))
+    return "suspected_closed";
   const conf = place.overallConfidence;
-  if (conf === null || conf === undefined) return 'stale';
-  if (conf >= 0.7) return 'fresh';
-  if (conf >= 0.4) return 'aging';
-  return 'stale';
+  if (conf >= 0.7) return "fresh";
+  if (conf >= 0.4) return "aging";
+  return "stale";
 }
-
-function formatClaimValue(value) {
-  if (typeof value === 'boolean') return value ? 'Yes' : 'No';
-  return String(value).replace(/_/g, ' ');
+function freshnessCopy(place) {
+  if (imported(place)) return "Imported · Needs a first check";
+  const kind = freshnessClass(place);
+  if (kind === "fresh") return "Recently checked";
+  if (kind === "aging") return "Needs a check";
+  if (kind === "suspected_closed") return "May be closed";
+  return "Low confidence";
 }
-
+function regionLabel(region) {
+  return titleCase(region);
+}
+function addressFor(place) {
+  return claim(place, "address")?.value ?? regionLabel(place.region);
+}
+function relativeDate(value) {
+  if (!value) return "date unknown";
+  const days = Math.max(
+    0,
+    Math.round((Date.now() - new Date(value).getTime()) / 86400000),
+  );
+  if (days === 0) return "today";
+  if (days === 1) return "yesterday";
+  if (days < 14) return `${days} days ago`;
+  if (days < 60) return `${Math.round(days / 7)} weeks ago`;
+  return `${Math.round(days / 30)} months ago`;
+}
+function haversine(a, b) {
+  const r = 3958.8;
+  const dLat = ((b.lat - a.lat) * Math.PI) / 180;
+  const dLon = ((b.lon - a.lon) * Math.PI) / 180;
+  const x =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos((a.lat * Math.PI) / 180) *
+      Math.cos((b.lat * Math.PI) / 180) *
+      Math.sin(dLon / 2) ** 2;
+  return 2 * r * Math.asin(Math.sqrt(x));
+}
+function distanceLabel(place) {
+  if (!state.userLocation) return "";
+  const miles = haversine(state.userLocation, {
+    lat: place.lat,
+    lon: place.lon,
+  });
+  return miles < 0.1 ? "< 0.1 mi" : `${miles.toFixed(miles < 10 ? 1 : 0)} mi`;
+}
 function showToast(message, isError = false) {
-  const toast = document.getElementById('toast');
+  const toast = document.getElementById("toast");
   toast.textContent = message;
-  toast.classList.toggle('error', isError);
-  toast.classList.remove('hidden');
-  clearTimeout(showToast._timer);
-  showToast._timer = setTimeout(() => {
-    toast.classList.add('hidden');
-  }, 3200);
+  toast.classList.toggle("error", isError);
+  toast.classList.remove("hidden");
+  clearTimeout(showToast.timer);
+  showToast.timer = setTimeout(() => toast.classList.add("hidden"), 3200);
+}
+function setLoading(isLoading) {
+  state.loading = isLoading;
+  const list = document.getElementById("places-list");
+  if (isLoading)
+    list.innerHTML =
+      '<div class="skeleton-card"></div><div class="skeleton-card"></div><div class="skeleton-card"></div>';
 }
 
-function buildPlacesQuery() {
+function buildQuery() {
   const params = new URLSearchParams();
-  if (state.region) params.set('region', state.region);
-
-  const category = document.getElementById('filter-category').value;
-  if (category) params.set('category', category);
-
-  if (document.getElementById('filter-wifi').checked) {
-    params.set('wifi', 'true');
-  }
-  if (document.getElementById('filter-outlets').checked) {
-    params.set('outlets', 'available');
-  }
-  if (document.getElementById('filter-laptop').checked) {
-    params.set('laptopPolicy', 'friendly');
-  }
-  if (document.getElementById('filter-hide-stale').checked) {
-    params.set('hideStale', 'true');
-  }
-
+  if (state.region) params.set("region", state.region);
+  const category = document.getElementById("filter-category").value;
+  if (category) params.set("category", category);
+  if (document.getElementById("filter-wifi").checked)
+    params.set("wifi", "true");
+  if (document.getElementById("filter-outlets").checked)
+    params.set("outlets", "available");
+  if (document.getElementById("filter-laptop").checked)
+    params.set("laptopPolicy", "friendly");
+  if (document.getElementById("filter-hide-stale").checked)
+    params.set("community", "true");
+  if (state.search) params.set("q", state.search);
+  if (state.map && state.hasFitted && !$("collection").value && !state.search)
+    params.set("bbox", state.map.getBounds().toBBoxString());
   return params.toString();
 }
-
-async function fetchPlaces() {
-  const qs = buildPlacesQuery();
-  const res = await fetch(`/api/places${qs ? `?${qs}` : ''}`);
-  const data = await res.json();
-  state.places = data.places ?? [];
-
-  if (state.selectedPlaceId) {
-    const match = state.places.find((p) => p.placeId === state.selectedPlaceId);
-    if (match) {
-      state.selectedPlace = match;
-    }
-  }
-
-  renderPlacesList();
-  renderMap();
-  renderDetailPanel();
+function filteredPlaces() {
+  const list = $("collection").value;
+  let results = state.places
+    .filter(
+      (p) =>
+        !list ||
+        (list === "recent"
+          ? recent.includes(p.placeId)
+          : library[p.placeId]?.lists.includes(list.slice(5))),
+    )
+    .map((p) => [p, score(p)])
+    .filter((x) => x[1] !== -Infinity)
+    .sort((a, b) => b[1] - a[1])
+    .map((x) => x[0]);
+  return document.getElementById("filter-hide-stale").checked
+    ? results.filter((p) =>
+        p.claims.some(
+          (c) =>
+            c.sourceType === "user_micro_verify" &&
+            c.freshnessState !== "stale",
+        ),
+      )
+    : results;
+}
+function updateFilterStatus() {
+  const controls = [
+    "filter-category",
+    "filter-wifi",
+    "filter-outlets",
+    "filter-laptop",
+    "filter-hide-stale",
+  ];
+  const count =
+    Number(Boolean($("purpose").value)) +
+    Number(Boolean($("collection").value)) +
+    controls.filter((id) => {
+      const el = document.getElementById(id);
+      return el.type === "checkbox" ? el.checked : Boolean(el.value);
+    }).length +
+    (state.search ? 1 : 0);
+  document.getElementById("active-filter-label").textContent = count
+    ? `· ${count} filter${count === 1 ? "" : "s"} active`
+    : "";
+  document
+    .getElementById("clear-filters")
+    .classList.toggle("hidden", count === 0);
 }
 
-async function fetchQueue() {
-  const params = new URLSearchParams();
-  if (state.region) params.set('region', state.region);
-  const res = await fetch(`/api/reverification-queue?${params.toString()}`);
-  const data = await res.json();
-  state.queue = data.queue ?? [];
-  document.getElementById('queue-badge').textContent = String(state.queue.length);
-  renderQueueList();
-}
-
-async function selectPlace(placeId) {
-  state.selectedPlaceId = placeId;
-  const res = await fetch(`/api/places/${encodeURIComponent(placeId)}`);
-  if (res.ok) {
+let sequence = 0;
+async function fetchPlaces(silent = false) {
+  const seq = ++sequence;
+  if (!silent) setLoading(true);
+  try {
+    const qs = buildQuery();
+    const res = await fetch(`/api/places${qs ? `?${qs}` : ""}`);
+    if (!res.ok) throw new Error("Could not load places");
     const data = await res.json();
+    if (seq !== sequence) return;
+    state.places = data.places ?? [];
+    renderMarkers();
+    renderPlaces();
+  } catch (error) {
+    document.getElementById("places-list").innerHTML =
+      '<div class="empty-state"><strong>We lost the trail.</strong>Places could not be loaded. Please try again.</div>';
+    showToast(error.message, true);
+  } finally {
+    setLoading(false);
+  }
+}
+async function fetchQueue() {
+  try {
+    const params = new URLSearchParams();
+    if (state.region) params.set("region", state.region);
+    const res = await fetch(`/api/reverification-queue?${params}`);
+    if (!res.ok) throw new Error();
+    const data = await res.json();
+    state.queue = data.queue ?? [];
+    document.getElementById("queue-badge").textContent = state.queue.length;
+    renderQueue();
+  } catch {
+    showToast("Community checks could not be loaded", true);
+  }
+}
+async function selectPlace(placeId, { pan = true } = {}) {
+  state.selectedPlaceId = placeId;
+  renderPlaces();
+  updateMarkerSelection();
+  const marker = state.markers.get(placeId);
+  if (pan && marker && state.map) state.map.setView(marker.getLatLng(), 17);
+  const panel = document.getElementById("detail-panel");
+  panel.classList.add("open");
+  panel.setAttribute("aria-hidden", "false");
+  document.getElementById("detail-content").innerHTML =
+    '<div class="empty-state">Loading place details…</div>';
+  try {
+    const res = await fetch(`/api/places/${encodeURIComponent(placeId)}`);
+    if (!res.ok) throw new Error();
+    const detail = (await res.json()).place;
+    if (state.selectedPlaceId !== placeId) return;
+    state.selectedPlace = detail;
+    history.replaceState(null, "", "?place=" + encodeURIComponent(placeId));
+    $("detail-panel").scrollTop = 0;
+    if (!marker && pan) state.map?.setView([detail.lat, detail.lon], 16);
+    recent.splice(
+      0,
+      recent.length,
+      ...[placeId, ...recent.filter((x) => x !== placeId)].slice(0, 25),
+    );
+    localStorage.setItem("tp-recent", JSON.stringify(recent));
+    renderDetail();
+  } catch {
+    document.getElementById("detail-content").innerHTML =
+      '<div class="empty-state"><strong>Details unavailable.</strong>Please try this place again.</div>';
+  }
+}
+function closeDetail() {
+  history.replaceState(null, "", location.pathname);
+  state.selectedPlaceId = null;
+  state.selectedPlace = null;
+  document.getElementById("detail-panel").classList.remove("open");
+  document.getElementById("detail-panel").setAttribute("aria-hidden", "true");
+  renderPlaces();
+  updateMarkerSelection();
+}
+async function submitVerification(placeId, attributeKey, value, button) {
+  const buttons = [...document.querySelectorAll(".tap-btn")];
+  buttons.forEach((item) => (item.disabled = true));
+  button.textContent = "Saving…";
+  try {
+    const res = await fetch(
+      `/api/places/${encodeURIComponent(placeId)}/verify`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ attributeKey, value, actorId: getActorId() }),
+      },
+    );
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Verification failed");
+    if (state.selectedPlaceId !== placeId) return;
     state.selectedPlace = data.place;
+    showToast(`Thanks — ${titleCase(attributeKey)} is now checked.`);
+    renderDetail();
+    await Promise.all([fetchPlaces(), fetchQueue()]);
+  } catch (error) {
+    showToast(error.message, true);
+    buttons.forEach((item) => (item.disabled = false));
+    button.textContent = "Try again";
   }
-  renderPlacesList();
-  renderMap();
-  renderDetailPanel();
 }
 
-async function submitVerification(placeId, attributeKey, value) {
-  const res = await fetch(`/api/places/${encodeURIComponent(placeId)}/verify`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      attributeKey,
-      value,
-      actorId: getActorId(),
-    }),
+function initMap() {
+  if (!window.L) {
+    document.getElementById("map-unavailable").classList.remove("hidden");
+    return;
+  }
+  state.map = L.map("map", { zoomControl: false, minZoom: 2 }).setView(
+    [40.82, -73.91],
+    10,
+  );
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19,
+    attribution:
+      '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+  }).addTo(state.map);
+  L.control.zoom({ position: "bottomright" }).addTo(state.map);
+}
+function markerIcon(place, isSelected = false) {
+  const kind = freshnessClass(place);
+  const icon = categoryFor(place)[0];
+  return L.divIcon({
+    className: `place-marker${library[place.placeId]?.lists.length ? " bookmarked" : ""}${isSelected ? " selected" : ""}`,
+    html: `<div class="place-marker-dot marker-${kind}"><span>${escapeHtml(icon)}</span></div>`,
+    iconSize: isSelected ? [36, 36] : [28, 28],
+    iconAnchor: isSelected ? [18, 32] : [14, 25],
+    tooltipAnchor: [0, -24],
   });
-
-  const data = await res.json();
-  if (!res.ok) {
-    showToast(data.error || 'Verification failed', true);
-    return;
-  }
-
-  state.selectedPlace = data.place;
-  showToast(`Verified ${attributeKey.replace(/_/g, ' ')}: ${formatClaimValue(value)}`);
-  await Promise.all([fetchPlaces(), fetchQueue()]);
 }
-
-function renderMap() {
-  const svg = document.getElementById('spatial-map');
-  const width = 640;
-  const height = 480;
-  const pad = 44;
-
-  const places = state.places;
-  if (places.length === 0) {
-    svg.innerHTML = `<text x="320" y="240" text-anchor="middle" fill="#64748b" font-size="14">No places match the current filters</text>`;
-    return;
-  }
-
-  let minLat = Math.min(...places.map((p) => p.lat));
-  let maxLat = Math.max(...places.map((p) => p.lat));
-  let minLon = Math.min(...places.map((p) => p.lon));
-  let maxLon = Math.max(...places.map((p) => p.lon));
-
-  if (maxLat - minLat < 0.02) {
-    minLat -= 0.01;
-    maxLat += 0.01;
-  }
-  if (maxLon - minLon < 0.02) {
-    minLon -= 0.01;
-    maxLon += 0.01;
-  }
-
-  const projectX = (lon) =>
-    pad + ((lon - minLon) / (maxLon - minLon)) * (width - pad * 2);
-  const projectY = (lat) =>
-    height - pad - ((lat - minLat) / (maxLat - minLat)) * (height - pad * 2);
-
-  const colorMap = {
-    fresh: '#10b981',
-    aging: '#f59e0b',
-    stale: '#ef4444',
-    suspected_closed: '#64748b',
-  };
-
-  const gridLines = [];
-  for (let i = 1; i <= 4; i += 1) {
-    const x = (width / 5) * i;
-    const y = (height / 5) * i;
-    gridLines.push(`<line x1="${x}" y1="0" x2="${x}" y2="${height}" stroke="#e2e8f0" stroke-dasharray="4 4" />`);
-    gridLines.push(`<line x1="0" y1="${y}" x2="${width}" y2="${y}" stroke="#e2e8f0" stroke-dasharray="4 4" />`);
-  }
-
-  const pins = places
-    .map((p) => {
-      const cx = projectX(p.lon).toFixed(1);
-      const cy = projectY(p.lat).toFixed(1);
-      const cls = overallFreshnessClass(p);
-      const color = colorMap[cls] ?? '#ef4444';
-      const isSelected = p.placeId === state.selectedPlaceId;
-      const radius = isSelected ? 10 : 7;
-      const stroke = isSelected ? '#141922' : '#ffffff';
-      const strokeWidth = isSelected ? 3 : 2;
-      const label = escapeHtml(p.name.length > 22 ? `${p.name.slice(0, 21)}…` : p.name);
-
-      return `
-        <g class="map-pin" data-place-id="${escapeHtml(p.placeId)}" style="cursor:pointer">
-          <circle cx="${cx}" cy="${cy}" r="${radius}" fill="${color}" stroke="${stroke}" stroke-width="${strokeWidth}" />
-          <text x="${cx}" y="${Number(cy) - 12}" text-anchor="middle" font-size="10.5" font-weight="${isSelected ? '700' : '500'}" fill="#1e293b">${label}</text>
-        </g>
-      `;
-    })
-    .join('');
-
-  svg.innerHTML = `${gridLines.join('')}${pins}`;
-
-  svg.querySelectorAll('.map-pin').forEach((pin) => {
-    pin.addEventListener('click', () => {
-      selectPlace(pin.getAttribute('data-place-id'));
+function renderMarkers() {
+  if (!state.map) return;
+  state.layer ??= (
+    L.markerClusterGroup?.({
+      maxClusterRadius: 44,
+      showCoverageOnHover: false,
+    }) ?? L.layerGroup()
+  ).addTo(state.map);
+  state.layer.clearLayers();
+  state.markers.clear();
+  const places = filteredPlaces();
+  for (const place of places) {
+    const marker = L.marker([place.lat, place.lon], {
+      icon: markerIcon(place, place.placeId === state.selectedPlaceId),
+      keyboard: true,
+      title: place.name,
     });
-  });
+    marker.bindTooltip(escapeHtml(place.name), {
+      className: "place-tooltip",
+      direction: "top",
+      offset: [0, -10],
+    });
+    marker.on("click", () => selectPlace(place.placeId, { pan: false }));
+    marker.on("mouseover", () =>
+      document
+        .querySelector(`[data-place-id="${CSS.escape(place.placeId)}"]`)
+        ?.classList.add("hovered"),
+    );
+    marker.on("mouseout", () =>
+      document
+        .querySelector(`[data-place-id="${CSS.escape(place.placeId)}"]`)
+        ?.classList.remove("hovered"),
+    );
+    marker.place = place;
+    state.markers.set(place.placeId, marker);
+  }
+  const pins = [...state.markers.values()];
+  if (state.layer.addLayers) state.layer.addLayers(pins);
+  else pins.forEach((m) => state.layer.addLayer(m));
+  if (!state.hasFitted && places.length) {
+    state.hasFitted = true;
+    fitMap();
+  }
 }
-
-function renderPlacesList() {
-  const container = document.getElementById('places-list');
-  document.getElementById('places-count').textContent = String(state.places.length);
-
-  if (state.places.length === 0) {
-    container.innerHTML = `<p class="empty-state">No third places match those filters.</p>`;
+function updateMarkerSelection() {
+  state.markers.forEach((marker, id) =>
+    marker.setIcon(markerIcon(marker.place, id === state.selectedPlaceId)),
+  );
+}
+function fitMap() {
+  if (!state.map) return;
+  const points = filteredPlaces().map((p) => [p.lat, p.lon]);
+  if (state.userLocation)
+    points.push([state.userLocation.lat, state.userLocation.lon]);
+  if (!points.length) return;
+  if (points.length === 1) state.map.setView(points[0], 14);
+  else state.map.fitBounds(points, { padding: [45, 45], maxZoom: 14 });
+}
+function locateUser() {
+  const button = document.getElementById("near-me-btn");
+  if (!navigator.geolocation) {
+    showToast("Location is not available in this browser", true);
     return;
   }
-
-  const highlightKeys = ['wifi', 'outlets', 'laptop_policy', 'hours', 'crowdedness'];
-
-  container.innerHTML = state.places
-    .map((place) => {
-      const cls = overallFreshnessClass(place);
-      const confPct =
-        place.overallConfidence !== null
-          ? `${Math.round(place.overallConfidence * 100)}% conf`
-          : 'Unverified';
-      const selectedCls = place.placeId === state.selectedPlaceId ? 'selected' : '';
-
-      const chips = highlightKeys
-        .filter((k) => place.attributes?.[k])
-        .map((k) => {
-          const claim = place.attributes[k];
-          return `
-            <span class="attr-chip">
-              <i class="dot ${escapeHtml(claim.freshnessState)}"></i>
-              <strong>${escapeHtml(k.replace(/_/g, ' '))}:</strong>
-              ${escapeHtml(formatClaimValue(claim.value))}
-            </span>
-          `;
+  button.textContent = "Locating…";
+  navigator.geolocation.getCurrentPosition(
+    ({ coords }) => {
+      state.userLocation = { lat: coords.latitude, lon: coords.longitude };
+      button.innerHTML =
+        '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 21s6-5.3 6-11a6 6 0 1 0-12 0c0 5.7 6 11 6 11Z"/><circle cx="12" cy="10" r="2"/></svg>Nearest';
+      button.classList.add("active");
+      if (state.map) {
+        if (state.userMarker) state.userMarker.remove();
+        state.userMarker = L.circleMarker([coords.latitude, coords.longitude], {
+          radius: 7,
+          color: "#fff",
+          weight: 3,
+          fillColor: "#315d45",
+          fillOpacity: 1,
         })
-        .join('');
-
-      return `
-        <article class="place-card ${selectedCls}" data-place-id="${escapeHtml(place.placeId)}">
-          <div class="card-top">
-            <div>
-              <h3 class="card-title">${escapeHtml(place.name)}</h3>
-              <div class="card-meta">
-                ${escapeHtml(formatRegionLabel(place.region))} · ${escapeHtml(formatCategory(place.category))}
-                ${place.status === 'suspected_closed' ? ' · <strong>Suspected Closed</strong>' : ''}
-              </div>
-            </div>
-            <span class="conf-pill ${cls}">${escapeHtml(confPct)}</span>
-          </div>
-          <div class="chips-row">${chips}</div>
-        </article>
-      `;
-    })
-    .join('');
-
-  container.querySelectorAll('.place-card').forEach((card) => {
-    card.addEventListener('click', () => {
-      selectPlace(card.getAttribute('data-place-id'));
-    });
-  });
+          .addTo(state.map)
+          .bindTooltip("You are here");
+      }
+      renderPlaces();
+      renderMarkers();
+      $("sort").value = "Nearest";
+      state.map?.setView([coords.latitude, coords.longitude], 14);
+    },
+    () => {
+      button.textContent = "Near me";
+      showToast("We could not access your location", true);
+    },
+    { enableHighAccuracy: false, timeout: 8000 },
+  );
 }
 
-function renderDetailPanel() {
-  const panel = document.getElementById('detail-panel');
-  const content = document.getElementById('detail-content');
+function renderPlaces() {
+  const all = filteredPlaces();
+  const places =
+    state.map &&
+    state.tab === "explore" &&
+    !$("explore-view").classList.contains("listOnly")
+      ? all.filter((p) => state.map.getBounds().contains([p.lat, p.lon]))
+      : all;
+  document.getElementById("places-count").textContent = places.length;
+  updateFilterStatus();
+  const container = document.getElementById("places-list");
+  if (!places.length) {
+    container.innerHTML =
+      '<div class="empty-state"><strong>No corners found.</strong>Try removing a filter or searching another area.</div>';
+    return;
+  }
+  const limit = state.limit || 60;
+  container.innerHTML = places
+    .slice(0, limit)
+    .map((place) => {
+      const [icon, category] = categoryFor(place);
+      const selected =
+        place.placeId === state.selectedPlaceId ? " selected" : "";
+      const kind = freshnessClass(place);
+      const distance = distanceLabel(place);
+      const amenityKeys = ["wifi", "outlets", "laptop_policy", "noise_level"];
+      const chips = amenityKeys
+        .filter((key) => claim(place, key))
+        .slice(0, 3)
+        .map(
+          (key) =>
+            `<span class="attr-chip"><strong>${escapeHtml(key === "laptop_policy" ? "Laptops" : titleCase(key))}</strong> · ${escapeHtml(claimValue(place, key))}</span>`,
+        )
+        .join("");
+      return `<div class="result"><button class="heart" aria-label="Favorite ${escapeHtml(place.name)}" data-heart="${place.placeId}">${library[place.placeId]?.lists.includes("Favorites") ? "♥" : "♡"}</button><article class="place-card${selected}" data-place-id="${escapeHtml(place.placeId)}" tabindex="0" role="button" aria-label="View ${escapeHtml(place.name)}"><div class="card-top"><span class="category-icon" aria-hidden="true">${escapeHtml(icon)}</span><div class="card-copy"><h2 class="card-title">${escapeHtml(place.name)}</h2><div class="card-meta">${escapeHtml(category)} · ${escapeHtml(addressFor(place))}</div><div class="freshness-label"><i class="${kind}"></i>${escapeHtml(freshnessCopy(place))}${distance ? `<span class="distance">${escapeHtml(distance)}</span>` : ""}</div></div></div><div class="chips-row">${chips}<span class="attr-chip">${place.open}${distance ? " · ~" + Math.max(1, Math.round(haversine(state.userLocation, place) * 20)) + " min walk" : ""}</span></div></article></div>`;
+    })
+    .join("");
+  if (places.length > limit) {
+    const more = document.createElement("button");
+    more.className = "text-btn";
+    more.textContent = "Show more places";
+    more.onclick = () => {
+      state.limit = limit + 60;
+      renderPlaces();
+    };
+    container.append(more);
+  }
+  container
+    .querySelectorAll("[data-heart]")
+    .forEach((b) => (b.onclick = () => save(b.dataset.heart, "Favorites")));
+  container.querySelectorAll(".place-card").forEach((card) => {
+    const open = () => selectPlace(card.dataset.placeId);
+    card.addEventListener("click", open);
+    card.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        open();
+      }
+    });
+    card.addEventListener("mouseenter", () =>
+      state.markers.get(card.dataset.placeId)?.openTooltip(),
+    );
+    card.addEventListener("mouseleave", () =>
+      state.markers.get(card.dataset.placeId)?.closeTooltip(),
+    );
+  });
+}
+function renderDetail() {
   const place = state.selectedPlace;
-
-  if (!place) {
-    panel.classList.add('empty');
-    content.innerHTML = `<p class="empty-state">Select a place on the map or list to inspect attribute freshness and submit 1-tap micro-verifications.</p>`;
-    return;
-  }
-
-  panel.classList.remove('empty');
-  const cls = overallFreshnessClass(place);
-  const confText =
-    place.overallConfidence !== null
-      ? `${Math.round(place.overallConfidence * 100)}% overall confidence`
-      : 'No claims yet';
-
-  const claimsHtml = (place.claims ?? [])
-    .map((c) => {
-      const pct = Math.round(c.effectiveConfidence * 100);
-      const dateStr = new Date(c.lastVerifiedAt).toLocaleDateString();
-      return `
-        <div class="claim-row">
-          <div>
-            <div>
-              <i class="dot ${escapeHtml(c.freshnessState)}"></i>
-              <strong>${escapeHtml(c.attributeKey.replace(/_/g, ' '))}:</strong>
-              ${escapeHtml(formatClaimValue(c.value))}
-            </div>
-            <div class="claim-sub">
-              Verified ${escapeHtml(dateStr)} · ${c.verificationCount} checks · ${c.disputeCount} disputes
-            </div>
-          </div>
-          <span class="conf-pill ${escapeHtml(c.freshnessState)}">${pct}%</span>
-        </div>
-      `;
-    })
-    .join('');
-
-  content.innerHTML = `
-    <div class="detail-header">
-      <h2>${escapeHtml(place.name)}</h2>
-      <div class="card-meta">
-        ${escapeHtml(formatRegionLabel(place.region))} · ${escapeHtml(formatCategory(place.category))} ·
-        <span class="conf-pill ${cls}">${escapeHtml(confText)}</span>
-      </div>
-    </div>
-
-    <div class="claims-table">${claimsHtml}</div>
-
-    <div class="verify-box">
-      <h3>1-Tap Micro-Verification</h3>
-      <div class="verify-group">
-        <span class="verify-label">Still has Wi-Fi?</span>
-        <div class="verify-buttons">
-          <button class="tap-btn" data-attr="wifi" data-val="true" data-type="bool">Yes</button>
-          <button class="tap-btn" data-attr="wifi" data-val="false" data-type="bool">No</button>
-        </div>
-      </div>
-
-      <div class="verify-group">
-        <span class="verify-label">Outlets available?</span>
-        <div class="verify-buttons">
-          <button class="tap-btn" data-attr="outlets" data-val="plenty">Plenty</button>
-          <button class="tap-btn" data-attr="outlets" data-val="limited">Limited</button>
-          <button class="tap-btn" data-attr="outlets" data-val="none">None</button>
-        </div>
-      </div>
-
-      <div class="verify-group">
-        <span class="verify-label">Laptop policy?</span>
-        <div class="verify-buttons">
-          <button class="tap-btn" data-attr="laptop_policy" data-val="all_day">All Day</button>
-          <button class="tap-btn" data-attr="laptop_policy" data-val="quiet_zone_only">Quiet Zone Only</button>
-          <button class="tap-btn" data-attr="laptop_policy" data-val="no_weekends">No Weekends</button>
-          <button class="tap-btn" data-attr="laptop_policy" data-val="no_laptops">No Laptops</button>
-        </div>
-      </div>
-
-      <div class="verify-group">
-        <span class="verify-label">Crowdedness right now?</span>
-        <div class="verify-buttons">
-          <button class="tap-btn" data-attr="crowdedness" data-val="quiet">Quiet</button>
-          <button class="tap-btn" data-attr="crowdedness" data-val="moderate">Moderate</button>
-          <button class="tap-btn" data-attr="crowdedness" data-val="packed">Packed</button>
-        </div>
-      </div>
-    </div>
-  `;
-
-  content.querySelectorAll('.tap-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const attr = btn.getAttribute('data-attr');
-      const rawVal = btn.getAttribute('data-val');
-      const type = btn.getAttribute('data-type');
-      const val = type === 'bool' ? rawVal === 'true' : rawVal;
-      submitVerification(place.placeId, attr, val);
-    });
-  });
+  if (!place) return;
+  const kind = freshnessClass(place);
+  const claims = place.claims ?? [];
+  const latest = claims.reduce(
+    (current, item) =>
+      !current ||
+      new Date(item.lastVerifiedAt) > new Date(current.lastVerifiedAt)
+        ? item
+        : current,
+    null,
+  );
+  const amenities = [
+    ["Wi-Fi", claimValue(place, "wifi")],
+    ["Outlets", claimValue(place, "outlets")],
+    ["Laptop policy", claimValue(place, "laptop_policy")],
+    ["Noise", claimValue(place, "noise_level")],
+    ["Seating", claimValue(place, "seating")],
+    ["Hours", claimValue(place, "hours")],
+  ];
+  const claimsHtml = claims
+    .map(
+      (item) =>
+        `<div class="claim-row"><i class="${escapeHtml(item.freshnessState)}"></i><div><div class="claim-key">${escapeHtml(titleCase(item.attributeKey))}: ${escapeHtml(formatValue(item.value))}</div><div class="claim-sub">${item.sourceType === "user_micro_verify" ? "Checked" : "Imported · " + escapeHtml(item.sourceType)} ${escapeHtml(relativeDate(item.lastVerifiedAt))} · ${item.verificationCount} confirmation${item.verificationCount === 1 ? "" : "s"}${item.disputeCount ? ` · ${item.disputeCount} disputed` : ""}</div></div><span class="confidence">${Math.round(item.effectiveConfidence * 100)}%</span></div>`,
+    )
+    .join("");
+  document.getElementById("detail-content").innerHTML =
+    `<div class="detail-hero"><span class="detail-kicker">${escapeHtml(categoryFor(place)[1])} · ${escapeHtml(regionLabel(place.region))}</span><h2>${escapeHtml(place.name)}</h2><p class="detail-address">${escapeHtml(addressFor(place))}</p><a href="https://www.google.com/maps/dir/?api=1&destination=${place.lat},${place.lon}" target="_blank" rel="noopener">Directions ↗</a><div class="trust-banner"><i class="${kind}"></i><div><strong>${escapeHtml(freshnessCopy(place))}</strong>${latest ? `Latest record update ${escapeHtml(relativeDate(latest.lastVerifiedAt))}` : "Waiting for a first community check"}</div></div></div>${extras(place)}<div class="detail-body"><h3 class="section-title">What to expect</h3><div class="amenity-grid">${amenities.map(([label, value]) => `<div class="amenity"><span class="amenity-label">${escapeHtml(label)}</span><span class="amenity-value">${escapeHtml(value)}</span></div>`).join("")}</div><h3 class="section-title">Freshness details</h3><div class="claims-list">${claimsHtml || '<p class="claim-sub">No details have been checked yet.</p>'}</div><div class="verify-box"><h3>Are you here now?</h3><p>One tap keeps this place useful for everyone.</p>${verifyGroup(
+      "Still has Wi-Fi?",
+      "wifi",
+      [
+        ["Yes", true],
+        ["No", false],
+      ],
+    )}${verifyGroup("Outlets available?", "outlets", [
+      ["Plenty", "plenty"],
+      ["Limited", "limited"],
+      ["None", "none"],
+    ])}${verifyGroup("Laptop policy?", "laptop_policy", [
+      ["All day", "all_day"],
+      ["Quiet zone", "quiet_zone_only"],
+      ["No weekends", "no_weekends"],
+      ["No laptops", "no_laptops"],
+    ])}</div></div>`;
+  wireExtras(place);
+  document.querySelectorAll(".tap-btn").forEach((button) =>
+    button.addEventListener("click", () => {
+      const raw = button.dataset.value;
+      const value = button.dataset.type === "boolean" ? raw === "true" : raw;
+      submitVerification(place.placeId, button.dataset.attr, value, button);
+    }),
+  );
 }
-
-function renderQueueList() {
-  const container = document.getElementById('queue-list');
-  if (state.queue.length === 0) {
-    container.innerHTML = `<p class="empty-state">All claims in this region are fresh and uncontested.</p>`;
+function verifyGroup(label, attr, options) {
+  return `<div class="verify-group"><span class="verify-label">${escapeHtml(label)}</span><div class="verify-buttons">${options.map(([text, value]) => `<button class="tap-btn" data-attr="${attr}" data-value="${String(value)}"${typeof value === "boolean" ? ' data-type="boolean"' : ""}>${escapeHtml(text)}</button>`).join("")}</div></div>`;
+}
+function renderQueue() {
+  const container = document.getElementById("queue-list");
+  if (!state.queue.length) {
+    container.innerHTML =
+      '<div class="empty-state"><strong>Everything looks current.</strong>No community checks are needed in this area right now.</div>';
     return;
   }
-
   container.innerHTML = state.queue
-    .map((item) => {
-      const pct = Math.round(item.effectiveConfidence * 100);
-      return `
-        <article class="queue-card">
-          <div class="card-top">
-            <div>
-              <strong>${escapeHtml(item.placeName)}</strong>
-              <div class="card-meta">${escapeHtml(formatRegionLabel(item.region))}</div>
-            </div>
-            <span class="conf-pill ${escapeHtml(item.freshnessState)}">${pct}% · ${escapeHtml(item.freshnessState)}</span>
-          </div>
-          <div>
-            <strong>${escapeHtml(item.attributeKey.replace(/_/g, ' '))}:</strong>
-            ${escapeHtml(formatClaimValue(item.value))}
-          </div>
-          <div class="claim-sub">
-            Disputes: ${item.disputeCount} · Contested: ${item.needsReverification ? 'Yes' : 'No'}
-          </div>
-          <button class="tap-btn queue-jump" data-place-id="${escapeHtml(item.placeId)}">Verify this spot</button>
-        </article>
-      `;
+    .map((item, index) => {
+      const reason = item.needsReverification
+        ? "People have reported conflicting information."
+        : item.freshnessState === "stale"
+          ? "This detail has not been checked recently."
+          : "This fast-changing detail is starting to age.";
+      return `<article class="queue-card"><div class="queue-priority"><span>CHECK ${String(index + 1).padStart(2, "0")}</span><span>${Math.round(item.effectiveConfidence * 100)}% confidence</span></div><h3>${escapeHtml(item.placeName)}</h3><div class="card-meta">${escapeHtml(regionLabel(item.region))}</div><p class="queue-claim"><strong>${escapeHtml(titleCase(item.attributeKey))}:</strong> ${escapeHtml(formatValue(item.value))}</p><p class="queue-reason">${escapeHtml(reason)}</p><button class="queue-jump" data-place-id="${escapeHtml(item.placeId)}">Check this detail →</button></article>`;
     })
-    .join('');
-
-  container.querySelectorAll('.queue-jump').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const placeId = btn.getAttribute('data-place-id');
-      switchTab('explore');
-      await selectPlace(placeId);
-    });
-  });
+    .join("");
+  container.querySelectorAll(".queue-jump").forEach((button) =>
+    button.addEventListener("click", async () => {
+      switchTab("explore");
+      await selectPlace(button.dataset.placeId);
+    }),
+  );
 }
-
 function switchTab(tab) {
   state.tab = tab;
-  document.querySelectorAll('.tab-btn').forEach((btn) => {
-    btn.classList.toggle('active', btn.getAttribute('data-tab') === tab);
-  });
-  document.getElementById('explore-view').classList.toggle('hidden', tab !== 'explore');
-  document.getElementById('filter-bar').classList.toggle('hidden', tab !== 'explore');
-  document.getElementById('queue-view').classList.toggle('hidden', tab !== 'queue');
+  document
+    .querySelectorAll(".tab-btn")
+    .forEach((button) =>
+      button.classList.toggle("active", button.dataset.tab === tab),
+    );
+  document
+    .getElementById("explore-view")
+    .classList.toggle("hidden", tab !== "explore");
+  document
+    .getElementById("queue-view")
+    .classList.toggle("hidden", tab !== "queue");
+  if (tab === "explore" && state.map)
+    setTimeout(() => state.map.invalidateSize(), 0);
 }
-
-function bindControls() {
-  document.querySelectorAll('.region-switcher .chip-btn').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      state.region = btn.getAttribute('data-region') || '';
-      document.querySelectorAll('.region-switcher .chip-btn').forEach((b) => {
-        b.classList.toggle('active', b === btn);
-      });
-      await Promise.all([fetchPlaces(), fetchQueue()]);
-    });
-  });
-
-  document.querySelectorAll('.tab-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      switchTab(btn.getAttribute('data-tab'));
-    });
-  });
-
+function clearFilters() {
+  $("collection").value = "";
+  $("purpose").value = "";
+  $("sort").selectedIndex = 0;
+  state.hasFitted = false;
+  document.getElementById("search-input").value = "";
+  state.search = "";
+  document.getElementById("filter-category").value = "";
   [
-    'filter-category',
-    'filter-wifi',
-    'filter-outlets',
-    'filter-laptop',
-    'filter-hide-stale',
-  ].forEach((id) => {
-    document.getElementById(id).addEventListener('change', fetchPlaces);
+    "filter-wifi",
+    "filter-outlets",
+    "filter-laptop",
+    "filter-hide-stale",
+  ].forEach((id) => (document.getElementById(id).checked = false));
+  fetchPlaces();
+}
+function bindControls() {
+  document.querySelectorAll(".region-btn").forEach((button) =>
+    button.addEventListener("click", async () => {
+      closeDetail();
+      state.region = button.dataset.region || "";
+      state.hasFitted = false;
+      document
+        .querySelectorAll(".region-btn")
+        .forEach((item) => item.classList.toggle("active", item === button));
+      await Promise.all([fetchPlaces(), fetchQueue()]);
+    }),
+  );
+  document
+    .querySelectorAll(".tab-btn")
+    .forEach((button) =>
+      button.addEventListener("click", () => switchTab(button.dataset.tab)),
+    );
+  [
+    "filter-category",
+    "filter-wifi",
+    "filter-outlets",
+    "filter-laptop",
+    "filter-hide-stale",
+  ].forEach((id) =>
+    document.getElementById(id).addEventListener("change", () => {
+      state.hasFitted = false;
+      fetchPlaces();
+    }),
+  );
+  let timer;
+  document.getElementById("search-input").addEventListener("input", (event) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      state.search = event.target.value;
+      state.hasFitted = false;
+      fetchPlaces();
+    }, 250);
+  });
+  document
+    .getElementById("clear-filters")
+    .addEventListener("click", clearFilters);
+  document.getElementById("near-me-btn").addEventListener("click", locateUser);
+  document.getElementById("fit-map-btn").addEventListener("click", fitMap);
+  document
+    .getElementById("detail-close")
+    .addEventListener("click", closeDetail);
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && state.selectedPlaceId) closeDetail();
   });
 }
-
 async function init() {
   bindControls();
+  initMap();
+  setup();
+  let t;
+  const saved = JSON.parse(localStorage.getItem("tp-map") || "null");
+  if (saved && state.map) {
+    state.hasFitted = true;
+    state.map.setView(saved.center, saved.zoom);
+  }
+  state.map?.on("moveend", () => {
+    state.limit = 60;
+    localStorage.setItem(
+      "tp-map",
+      JSON.stringify({
+        center: state.map.getCenter(),
+        zoom: state.map.getZoom(),
+      }),
+    );
+    clearTimeout(t);
+    t = setTimeout(() => {
+      if (
+        state.tab === "explore" &&
+        state.hasFitted &&
+        !state.search &&
+        !$("collection").value
+      )
+        fetchPlaces(true);
+    }, 350);
+    renderPlaces();
+  });
   await Promise.all([fetchPlaces(), fetchQueue()]);
+  const id = new URLSearchParams(location.search).get("place");
+  if (id) selectPlace(id);
 }
-
+const $ = (id) => document.getElementById(id);
+const library = JSON.parse(localStorage.getItem("tp-library") || "{}");
+const recent = JSON.parse(localStorage.getItem("tp-recent") || "[]");
+const lists = () => [
+  ...new Set([
+    "Favorites",
+    "Want to try",
+    ...Object.values(library).flatMap((v) => v.lists),
+  ]),
+];
+function choices() {
+  const sel = $("collection"),
+    old = sel.value;
+  sel.replaceChildren(
+    new Option("All places", ""),
+    new Option("Recently viewed", "recent"),
+    ...lists().map((v) => new Option(v, "list:" + v)),
+  );
+  sel.value = old;
+}
+function save(id, list) {
+  const entry = (library[id] ??= { lists: [], note: "" });
+  entry.lists = entry.lists.includes(list)
+    ? entry.lists.filter((x) => x !== list)
+    : [...entry.lists, list];
+  localStorage.setItem("tp-library", JSON.stringify(library));
+  choices();
+  renderPlaces();
+  renderMarkers();
+  if (state.selectedPlaceId === id) renderDetail();
+}
+function score(p) {
+  const dist = state.userLocation ? haversine(state.userLocation, p) : null;
+  const quiet =
+    p.live.find((x) => x.kind === "noise")?.value ??
+    p.attributes.noise_level?.value;
+  const latest = Math.max(
+    0,
+    ...p.claims
+      .filter((c) => c.sourceType === "user_micro_verify")
+      .map((c) => Date.parse(c.lastVerifiedAt)),
+    ...p.live.map((x) => x.at),
+  );
+  const open = ["Open now", "Closing soon"].includes(p.open);
+  const value = (k) => p.attributes[k]?.value;
+  const purpose = $("purpose").value;
+  const fit = {
+    "Deep work": /quiet/i.test(quiet) && value("wifi") === true,
+    Study: p.category === "library" || /quiet/i.test(quiet),
+    "Take a call": p.category === "coworking_space",
+    "Meet a friend": ["cafe", "park", "public_plaza"].includes(p.category),
+    "Work for free": p.profile.fee === "no" || p.category === "library",
+    "Work outdoors": p.profile.outdoor === "yes" || p.category === "park",
+    "Late-night work": /24\/7|-(22|23|00|01|02):/.test(value("hours")),
+  }[purpose];
+  if (purpose && !fit) return -Infinity;
+  const mode = $("sort").value;
+  if (mode === "Nearest") return -(dist ?? 0);
+  if (mode === "Open now") return open ? 1 : -Infinity;
+  if (mode === "Quietest")
+    return /quiet/i.test(quiet) ? 2 : /moderate/i.test(quiet) ? 1 : 0;
+  if (mode === "Most reliable") return p.overallConfidence ?? 0;
+  if (mode === "Recently checked") return latest;
+  const terms = [
+    [25, dist == null ? null : 1 / (1 + dist)],
+    [25, fit ?? (value("wifi") == null ? null : Number(value("wifi")))],
+    [20, p.open === "Hours unknown" ? null : open ? 1 : 0],
+    [15, p.overallConfidence],
+    [15, latest ? 1 / (1 + (Date.now() - latest) / 86400000) : null],
+  ].filter((t) => t[1] != null);
+  return (
+    (p.open.includes("closed") || p.open === "Closed now" ? -2 : 0) +
+    terms.reduce((n, [w, v]) => n + w * v, 0) /
+      (terms.reduce((n, [w]) => n + w, 0) || 1)
+  );
+}
+async function post(body) {
+  const res = await fetch("/api/community", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-ThirdPlace": "1" },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json();
+  if (!res.ok) throw Error(data.error);
+  return data;
+}
+function extras(p) {
+  const v = p.profile,
+    id = p.placeId,
+    photo = v.photo,
+    E = escapeHtml;
+  const site = /^https?:\/\//i.test(v.website)
+    ? '<a target="_blank" rel="noopener" href="' +
+      E(v.website) +
+      '">Website ↗</a>'
+    : "";
+  const phone = v.phone
+    ? '<a href="tel:' +
+      String(v.phone).replace(/[^+0-9]/g, "") +
+      '">Call ' +
+      E(v.phone) +
+      "</a>"
+    : "";
+  const rows = [
+    ["Wheelchair access", v.accessibility],
+    ["Indoor seating", v.indoor],
+    ["Outdoor seating", v.outdoor],
+    ["Entry fee", v.fee],
+    ["Hours", p.attributes.hours?.value],
+  ];
+  return `<section class="extras">
+ ${photo ? `<a href="${E(photo.source)}" target="_blank" rel="noopener"><img src="${E(photo.url)}" alt="${E(p.name)}">${E(photo.author)} · Wikimedia Commons</a> <a href="${E(photo.terms || photo.source)}">${E(photo.license)}</a>` : `<div class="placeholder">${E(categoryFor(p)[0])} · No photo yet</div>`}
+ <strong>${E(p.open)}</strong> · ${E([v.neighborhood, v.city || titleCase(p.region), v.zip].filter(Boolean).join(" "))}
+ <div class="actions">${site} ${phone} <a href="https://maps.apple.com/?daddr=${p.lat},${p.lon}" target="_blank" rel="noopener">Apple Maps ↗</a><button id="share">Copy link</button></div>
+ ${rows
+   .filter((r) => r[1])
+   .map(([k, x]) => "<p>" + k + " · " + E(x) + "</p>")
+   .join("")}
+ <details><summary>Save to a list & private notes</summary>
+ ${lists()
+   .map(
+     (l) =>
+       `<button data-list="${E(l)}">${library[id]?.lists.includes(l) ? "✓ " : ""}${E(l)}</button>`,
+   )
+   .join("")}
+ <button id="custom">+ New list</button><textarea id="note" maxlength="500" placeholder="Private note on this device">${E(library[id]?.note)}</textarea></details>
+ <h3>Right now</h3><div id="signals">${signals(p)}</div>
+ <details><summary>I'm here · Send a live update</summary>
+ ${Object.entries({
+   crowd: ["Empty", "Some seats", "Packed"],
+   noise: ["Quiet", "Moderate", "Loud"],
+   internet: ["Working", "Offline"],
+   access: ["Open", "Unexpected closure"],
+ })
+   .map(
+     ([k, opts]) =>
+       "<p>" +
+       titleCase(k) +
+       "</p>" +
+       opts.map((x) => `<button data-live="${k}">${x}</button>`).join(""),
+   )
+   .join("")}</details>
+ <details><summary>Report a problem</summary><button data-issue="duplicate">Duplicate</button><button data-issue="closure">Permanently closed</button><button data-issue="correction">Suggest correction</button></details></section>`;
+}
+function signals(p) {
+  return (
+    p.live
+      .map(
+        (x) =>
+          `<p>${titleCase(x.kind)} · ${escapeHtml(x.value)} · ${x.n} report(s) · ${Math.max(0, Math.floor((Date.now() - x.at) / 60000))} min ago</p>`,
+      )
+      .join("") || "No recent reports"
+  );
+}
+function wireExtras(p) {
+  const id = p.placeId;
+  $("share").onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(
+        location.origin + "/?place=" + encodeURIComponent(id),
+      );
+      showToast("Link copied");
+    } catch {
+      prompt("Copy link", location.href);
+    }
+  };
+  $("note").oninput = (e) => {
+    (library[id] ??= { lists: [] }).note = e.target.value;
+    localStorage.setItem("tp-library", JSON.stringify(library));
+  };
+  $("custom").onclick = () => {
+    const l = prompt("New list name")?.trim();
+    if (l && !lists().includes(l)) save(id, l.slice(0, 60));
+  };
+  document
+    .querySelectorAll("[data-list]")
+    .forEach((b) => (b.onclick = () => save(id, b.dataset.list)));
+  document.querySelectorAll("[data-live],[data-issue]").forEach(
+    (b) =>
+      (b.onclick = async () => {
+        const type = b.dataset.issue || "live",
+          note = type === "live" ? "" : prompt("What should we check?");
+        if (note === null) return;
+        b.disabled = true;
+        try {
+          await post({
+            placeId: id,
+            type,
+            note,
+            kind: b.dataset.live,
+            value: b.textContent,
+          });
+          showToast(type === "live" ? "Report recorded" : "Sent for review");
+          await refreshLive();
+          fetchPlaces();
+        } catch (e) {
+          showToast(e.message, true);
+        } finally {
+          b.disabled = false;
+        }
+      }),
+  );
+}
+async function refreshLive() {
+  const id = state.selectedPlaceId;
+  if (!id) return;
+  const { place } = await (
+    await fetch("/api/places/" + encodeURIComponent(id))
+  ).json();
+  if (place && id === state.selectedPlaceId && $("signals")) {
+    state.selectedPlace = place;
+    $("signals").innerHTML = signals(place);
+    document.querySelector(".extras strong").textContent = place.open;
+  }
+}
+function setup() {
+  choices();
+  for (const id of ["collection", "purpose", "sort"])
+    $(id).onchange = () => {
+      if (id === "sort" && $("sort").value === "Nearest" && !state.userLocation)
+        locateUser();
+      state.hasFitted = !$("collection").value;
+      fetchPlaces();
+    };
+  $("area").onclick = () => {
+    state.hasFitted = true;
+    state.search = "";
+    $("search-input").value = "";
+    fetchPlaces();
+  };
+  $("mobile").onclick = () => {
+    const list = $("explore-view").classList.toggle("listOnly");
+    $("mobile").textContent = list ? "Show map" : "Show list";
+    state.map?.invalidateSize();
+    renderPlaces();
+    window.scrollTo(0, 0);
+  };
+  $("kind").innerHTML = $("filter-category").innerHTML;
+  $("kind").remove(0);
+  $("cancel").onclick = () => $("suggest").close();
+  $("add").onclick = () => {
+    if (!state.map) return showToast("Map required", true);
+    closeDetail();
+    $("explore-view").classList.remove("listOnly");
+    $("mobile").textContent = "Show list";
+    state.map.invalidateSize();
+    $("map").scrollIntoView();
+    showToast("Tap the map to drop a pin");
+    state.map.off("click", pin).once("click", pin);
+  };
+  function pin({ latlng }) {
+    state.pin = latlng;
+    $("pin").textContent =
+      "Pin at " + latlng.lat.toFixed(5) + ", " + latlng.lng.toFixed(5);
+    $("feedback").textContent = "";
+    $("suggest").showModal();
+  }
+  $("proposal").onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await post({
+        ...Object.fromEntries(new FormData(e.target)),
+        type: "place",
+        lat: state.pin.lat,
+        lon: state.pin.lng,
+      });
+      $("suggest").close();
+      e.target.reset();
+      showToast("Place sent for review");
+    } catch (err) {
+      $("feedback").textContent = err.message;
+    }
+  };
+  setInterval(() => {
+    if (!document.hidden) {
+      refreshLive().catch(() => {});
+      if (state.tab === "explore") fetchPlaces(true);
+    }
+  }, 60000);
+}
 init();

@@ -31,6 +31,8 @@ export class FreshnessStore {
         updated_at TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS profiles(place_id TEXT PRIMARY KEY, data TEXT);
+      CREATE INDEX IF NOT EXISTS geo ON places(lat,lon);
       CREATE TABLE IF NOT EXISTS place_source_refs (
         source_type TEXT NOT NULL,
         source_id TEXT NOT NULL,
@@ -286,6 +288,7 @@ export class FreshnessStore {
   }
 
   queryPlacesWithClaims({
+    bbox=null,
     region = null,
     category = null,
     wifi = null,
@@ -295,14 +298,16 @@ export class FreshnessStore {
     minConfidence = null,
     now = new Date(),
   } = {}) {
-    const places = this.listPlaces({ region: region || null });
+    const places = bbox ? this.db.prepare('SELECT place_id FROM places WHERE lon BETWEEN ? AND ? AND lat BETWEEN ? AND ? ORDER BY name').all(bbox[0],bbox[2],bbox[1],bbox[3]).map(r=>this.getPlace(r.place_id)).filter(p=>!region||p.region===region):this.listPlaces({region});
     const results = [];
 
     for (const place of places) {
+      if ([PLACE_STATUS.CLOSED, PLACE_STATUS.SUSPECTED_CLOSED].includes(place.status)) continue;
       if (category && place.category !== category) continue;
 
       const claims = this.getClaimsForPlace(place.placeId, now);
       const formatted = formatPlaceResponse(place, claims);
+      if (formatted.attributes.temp_closure?.value === true && formatted.attributes.temp_closure.freshnessState !== 'stale') continue;
 
       if (wifi !== null) {
         const wifiClaim = formatted.attributes.wifi;
@@ -364,7 +369,7 @@ export class FreshnessStore {
             `SELECT c.*, p.name AS place_name, p.status AS place_status, p.region AS place_region
              FROM attribute_claims c
              JOIN places p ON p.place_id = c.place_id
-             WHERE p.status != 'closed' AND p.region = ?`
+             WHERE p.status IN ('active','unverified') AND p.region = ?`
           )
           .all(region)
       : this.db
@@ -372,7 +377,7 @@ export class FreshnessStore {
             `SELECT c.*, p.name AS place_name, p.status AS place_status, p.region AS place_region
              FROM attribute_claims c
              JOIN places p ON p.place_id = c.place_id
-             WHERE p.status != 'closed'`
+             WHERE p.status IN ('active','unverified')`
           )
           .all();
 

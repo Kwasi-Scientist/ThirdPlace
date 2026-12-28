@@ -1,3 +1,5 @@
+import {community} from './community.js';
+import {randomUUID} from 'node:crypto';
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { dirname, extname, join, resolve } from 'node:path';
@@ -59,6 +61,7 @@ export function createAppServer({
     seedDefaultPlaces(store, nowFn());
   }
 
+  const {decorate,submit}=community(store);
   const staticRoutes = new Set(['/', '/index.html', '/app.js', '/styles.css']);
 
   return http.createServer(async (req, res) => {
@@ -75,6 +78,15 @@ export function createAppServer({
 
       const url = new URL(req.url ?? '/', 'http://localhost');
       const pathname = url.pathname;
+      const cookie=req.headers.cookie?.match(/(?:^|; )thirdplace=([a-f0-9-]{36})(?:;|$)/)?.[1];
+      const actor=cookie??randomUUID();
+      if(!cookie)res.setHeader('Set-Cookie','thirdplace='+actor+'; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000');
+      if(req.method==='POST'&&pathname==='/api/community'){
+        if(req.headers['x-thirdplace']!=='1'||req.headers['sec-fetch-site']==='cross-site')return sendJson(res,403,{error:'Same site only'});
+        let body;
+        try{body=await readJsonBody(req)}catch{return sendJson(res,400,{error:'Invalid body'})}
+        return sendJson(res,...submit(body,actor,nowFn()));
+      }
 
       if (req.method === 'GET' && pathname === '/api/health') {
         sendJson(res, 200, {
@@ -99,7 +111,11 @@ export function createAppServer({
             ? Number(minConfParam)
             : null;
 
+        const bbox=url.searchParams.get('bbox')?.split(',').map(Number);
+        if(bbox&&(bbox.length!==4||!bbox.every(Number.isFinite)||bbox[0]>=bbox[2]||bbox[1]>=bbox[3]))return sendJson(res,400,{error:'Invalid area'});
+        const instant=nowFn();
         const places = store.queryPlacesWithClaims({
+          bbox,
           region,
           category,
           wifi,
@@ -110,7 +126,9 @@ export function createAppServer({
           now: nowFn(),
         });
 
-        sendJson(res, 200, { places });
+        const q=url.searchParams.get('q')?.toLowerCase().trim();
+        const results=places.map(p=>decorate(p,instant)).filter(p=>!q||[p.name,p.attributes.address?.value,p.profile.city,p.profile.neighborhood,p.profile.zip,p.region,p.category].join(' ').toLowerCase().includes(q));
+        sendJson(res,200,{places:results});
         return;
       }
 
@@ -123,7 +141,7 @@ export function createAppServer({
           return;
         }
         const claims = store.getClaimsForPlace(placeId, nowFn());
-        sendJson(res, 200, { place: formatPlaceResponse(place, claims) });
+        sendJson(res, 200, { place: decorate(formatPlaceResponse(place, claims),nowFn()) });
         return;
       }
 
@@ -181,7 +199,7 @@ export function createAppServer({
 
         sendJson(res, 200, {
           claim,
-          place: formatPlaceResponse(place, claims),
+          place: decorate(formatPlaceResponse(place, claims),nowFn()),
         });
         return;
       }

@@ -141,7 +141,7 @@ function runDemo() {
 async function runSync(flags) {
   const region = flags.region ?? 'brooklyn';
   const source = flags.source ?? 'osm';
-  const dbPath = flags.db ?? 'data/thirdplace.db';
+  const dbPath = flags.db ?? 'data/catalog.db';
   const store = new FreshnessStore(dbPath);
 
   try {
@@ -159,9 +159,9 @@ async function runSync(flags) {
 
 function runServe(flags) {
   const port = Number(flags.port ?? 3000);
-  const dbPath = flags.db ?? 'data/thirdplace.db';
+  const dbPath = flags.db ?? 'data/catalog.db';
   const store = new FreshnessStore(dbPath);
-  const server = createAppServer({ store, seedOnEmpty: true });
+  const server = createAppServer({ store, seedOnEmpty: false });
 
   server.listen(port, '127.0.0.1', () => {
     console.log(

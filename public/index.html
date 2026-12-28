@@ -3,105 +3,268 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>ThirdPlace — Brooklyn &amp; Westchester Discovery</title>
+    <meta name="theme-color" content="#f7f5ef" />
+    <meta
+      name="description"
+      content="Find work-friendly cafes, libraries, parks, and community spaces with freshness you can trust."
+    />
+    <title>ThirdPlace — Find your place to stay awhile</title>
+    <link rel="preconnect" href="https://unpkg.com" />
+    <link rel="preconnect" href="https://tile.openstreetmap.org" />
+    <link
+      rel="stylesheet"
+      href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      crossorigin=""
+    />
+    <link
+      rel="stylesheet"
+      href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css"
+    />
+    <link
+      rel="stylesheet"
+      href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css"
+    />
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
+    <a class="skip-link" href="#places-list">Skip to results</a>
     <header class="topbar">
-      <div class="brand">
-        <span class="brand-mark" aria-hidden="true">3P</span>
-        <div>
-          <h1>ThirdPlace</h1>
-          <p class="subtitle">Brooklyn &amp; Westchester Freshness-Verified Directory</p>
-        </div>
-      </div>
-
-      <div class="region-switcher" role="group" aria-label="Region filter">
-        <button class="chip-btn active" data-region="">All Regions</button>
-        <button class="chip-btn" data-region="brooklyn">Brooklyn, NY</button>
-        <button class="chip-btn" data-region="westchester">Westchester, NY</button>
-      </div>
-
-      <nav class="view-tabs" aria-label="View switch">
-        <button class="tab-btn active" data-tab="explore">Explore Places</button>
+      <a class="brand" href="#" aria-label="ThirdPlace home">
+        <span class="brand-mark" aria-hidden="true"
+          ><span></span><span></span><span></span></span
+        ><span>ThirdPlace</span>
+      </a>
+      <nav class="view-tabs" aria-label="Primary navigation">
+        <button class="tab-btn active" data-tab="explore">Explore</button>
         <button class="tab-btn" data-tab="queue">
-          Needs Verification <span id="queue-badge" class="badge">0</span>
+          Community checks <span id="queue-badge" class="badge">0</span>
         </button>
       </nav>
+      <div class="region-switcher" role="group" aria-label="Choose a region">
+        <button class="region-btn active" data-region="">All areas</button>
+        <button class="region-btn" data-region="brooklyn">Brooklyn</button>
+        <button class="region-btn" data-region="manhattan">Manhattan</button>
+        <button class="region-btn" data-region="queens">Queens</button>
+        <button class="region-btn" data-region="bronx">Bronx</button>
+        <button class="region-btn" data-region="westchester">
+          Westchester
+        </button>
+      </div>
     </header>
-
-    <section id="filter-bar" class="filter-bar">
-      <label class="select-wrap">
-        <span>Category</span>
-        <select id="filter-category">
-          <option value="">All Categories</option>
-          <option value="cafe">Cafe</option>
-          <option value="library">Library</option>
-          <option value="public_plaza">Public Plaza</option>
-          <option value="community_space">Community Space</option>
-          <option value="park">Park</option>
-          <option value="coworking_space">Coworking Space</option>
-        </select>
-      </label>
-
-      <label class="toggle-chip">
-        <input type="checkbox" id="filter-wifi" />
-        <span>Wi-Fi Required</span>
-      </label>
-      <label class="toggle-chip">
-        <input type="checkbox" id="filter-outlets" />
-        <span>Outlets Available</span>
-      </label>
-      <label class="toggle-chip">
-        <input type="checkbox" id="filter-laptop" />
-        <span>Laptop-Friendly</span>
-      </label>
-      <label class="toggle-chip">
-        <input type="checkbox" id="filter-hide-stale" />
-        <span>Hide Stale (&lt;40% conf)</span>
-      </label>
-    </section>
-
-    <main id="explore-view" class="workspace">
-      <section class="map-panel">
-        <div class="panel-header">
-          <h2>Spatial Map</h2>
-          <div class="legend">
-            <span><i class="dot fresh"></i>Fresh</span>
-            <span><i class="dot aging"></i>Aging</span>
-            <span><i class="dot stale"></i>Stale</span>
-            <span><i class="dot suspected_closed"></i>Suspected Closed</span>
+    <main id="explore-view" class="explore-view">
+      <section class="discovery-rail" aria-label="Place discovery">
+        <div class="rail-intro">
+          <p class="eyebrow">Places worth staying</p>
+          <h1>Find your next<br /><em>favorite corner.</em></h1>
+          <p>
+            Work-friendly cafes, quiet libraries, and welcoming public
+            spaces—with details checked by the people who use them.
+          </p>
+        </div>
+        <div id="filter-bar" class="filter-bar">
+          <label class="search-wrap" for="search-input">
+            <span class="sr-only">Search places</span>
+            <svg aria-hidden="true" viewBox="0 0 24 24">
+              <path
+                d="m21 21-4.35-4.35m2.35-5.65a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z"
+              />
+            </svg>
+            <input
+              id="search-input"
+              type="search"
+              placeholder="Search by name or neighborhood"
+              autocomplete="off"
+            />
+          </label>
+          <div class="filter-row">
+            <label class="select-wrap" for="filter-category"
+              ><span class="sr-only">Category</span>
+              <select id="filter-category">
+                <option value="">All types</option>
+                <option value="bookstore">Bookstores</option>
+                <option value="cafe">Cafes</option>
+                <option value="library">Libraries</option>
+                <option value="public_plaza">Public plazas</option>
+                <option value="community_space">Community spaces</option>
+                <option value="park">Parks</option>
+                <option value="coworking_space">Coworking spaces</option>
+              </select>
+            </label>
+            <button
+              id="near-me-btn"
+              class="near-me-btn"
+              type="button"
+              aria-label="Find places near me"
+            >
+              <svg aria-hidden="true" viewBox="0 0 24 24">
+                <path d="M12 21s6-5.3 6-11a6 6 0 1 0-12 0c0 5.7 6 11 6 11Z" />
+                <circle cx="12" cy="10" r="2" /></svg
+              >Near me
+            </button>
+          </div>
+          <div class="quick-filters" aria-label="Amenities">
+            <label class="toggle-chip"
+              ><input type="checkbox" id="filter-wifi" /><span
+                >Wi-Fi</span
+              ></label
+            >
+            <label class="toggle-chip"
+              ><input type="checkbox" id="filter-outlets" /><span
+                >Outlets</span
+              ></label
+            >
+            <label class="toggle-chip"
+              ><input type="checkbox" id="filter-laptop" /><span
+                >Laptop-friendly</span
+              ></label
+            >
+            <label class="toggle-chip"
+              ><input type="checkbox" id="filter-hide-stale" /><span
+                >Community checked</span
+              ></label
+            >
           </div>
         </div>
-        <div class="map-container">
-          <svg id="spatial-map" viewBox="0 0 640 480" role="img" aria-label="Regional places map"></svg>
+        <div class="tools">
+          <select id="sort" aria-label="Sort places">
+            <option>Recommended</option>
+            <option>Nearest</option>
+            <option>Open now</option>
+            <option>Most reliable</option>
+            <option>Recently checked</option>
+            <option>Quietest</option>
+          </select>
+          <select id="purpose" aria-label="Purpose">
+            <option value="">Any activity</option>
+            <option>Deep work</option>
+            <option>Study</option>
+            <option>Take a call</option>
+            <option>Meet a friend</option>
+            <option>Work for free</option>
+            <option>Work outdoors</option>
+            <option>Late-night work</option>
+          </select>
+          <select id="collection" aria-label="Saved lists"></select>
+          <button id="add">+ Add a place</button>
+        </div>
+        <div class="results-heading">
+          <div>
+            <span id="places-count">0</span> places
+            <span id="active-filter-label" class="muted"></span>
+          </div>
+          <button id="clear-filters" class="text-btn hidden" type="button">
+            Clear filters
+          </button>
+        </div>
+        <small style="display: block; padding: 0 20px 12px"
+          >Listings from OpenStreetMap,
+          <a href="https://docs.overturemaps.org/attribution/">Overture Maps</a
+          >, Foursquare, NYC and NYS Health. Check hours before visiting.</small
+        >
+        <div id="places-list" class="places-list" aria-live="polite"></div>
+      </section>
+      <button id="mobile">Show list</button>
+      <section class="map-stage" aria-label="Map of places">
+        <div
+          id="map"
+          role="application"
+          aria-label="Interactive map of third places"
+        ></div>
+        <button id="area">Search this area</button>
+        <div class="map-key" aria-label="Freshness legend">
+          <span><i class="fresh"></i>Recently checked</span
+          ><span><i class="aging"></i>Needs a check</span
+          ><span><i class="stale"></i>Needs verification</span>
+        </div>
+        <button
+          id="fit-map-btn"
+          class="map-action"
+          type="button"
+          title="Show all results"
+          aria-label="Show all results on map"
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24">
+            <path d="M8 3H3v5M16 3h5v5M8 21H3v-5m13 5h5v-5" />
+          </svg>
+        </button>
+        <div id="map-unavailable" class="map-unavailable hidden">
+          <strong>The map couldn’t load.</strong
+          ><span>Your place results are still available.</span>
         </div>
       </section>
-
-      <section class="list-panel">
-        <div class="panel-header">
-          <h2>Places (<span id="places-count">0</span>)</h2>
-        </div>
-        <div id="places-list" class="places-list"></div>
-      </section>
-
-      <aside id="detail-panel" class="detail-panel empty">
-        <div id="detail-content">
-          <p class="empty-state">Select a place on the map or list to inspect attribute freshness and submit 1-tap micro-verifications.</p>
-        </div>
+      <aside
+        id="detail-panel"
+        class="detail-panel"
+        aria-label="Place details"
+        aria-hidden="true"
+      >
+        <button
+          id="detail-close"
+          class="detail-close"
+          type="button"
+          aria-label="Close place details"
+        >
+          ×
+        </button>
+        <div id="detail-content"></div>
       </aside>
     </main>
-
-    <main id="queue-view" class="queue-workspace hidden">
-      <div class="panel-header">
-        <h2>Prioritized Reverification Queue</h2>
-        <p class="subtitle">Contested and aging/stale attributes sorted by urgency</p>
+    <main id="queue-view" class="queue-view hidden">
+      <section class="queue-hero">
+        <p class="eyebrow">Powered by neighbors</p>
+        <h1>Help keep the map honest.</h1>
+        <p>
+          A ten-second check can save someone a wasted trip. These details are
+          aging, disputed, or changing quickly.
+        </p>
+      </section>
+      <div class="queue-toolbar">
+        <h2>Checks in this area</h2>
+        <p>Sorted by urgency</p>
       </div>
       <div id="queue-list" class="queue-list"></div>
     </main>
-
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-
+    <script
+      src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+      crossorigin=""
+    ></script>
+    <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
     <script type="module" src="/app.js"></script>
+    <dialog id="suggest">
+      <form id="proposal">
+        <h2>Suggest a place</h2>
+        <p id="pin"></p>
+        <label>Place name<input required maxlength="100" name="name" /></label>
+        <label>Type<select name="category" id="kind"></select></label>
+        <label>Address<input name="address" maxlength="160" /></label>
+        <label
+          >Wi-Fi<select name="wifi">
+            <option>Unsure</option>
+            <option>Yes</option>
+            <option>No</option>
+          </select></label
+        >
+        <label
+          >Laptops<select name="laptops">
+            <option>Unsure</option>
+            <option>Allowed</option>
+            <option>Restricted</option>
+            <option>No</option>
+          </select></label
+        >
+        <label
+          >Outlets<select name="outlets">
+            <option>Unsure</option>
+            <option>Plenty</option>
+            <option>Limited</option>
+            <option>None</option>
+          </select></label
+        >
+        <p id="feedback" role="status"></p>
+        <button>Submit for review</button>
+        <button type="button" id="cancel">Cancel</button>
+      </form>
+    </dialog>
   </body>
 </html>
