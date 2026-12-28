@@ -472,7 +472,8 @@ function renderPlaces() {
   const container = document.getElementById("places-list");
   if (!places.length) {
     if ($("events").value) {
-      container.innerHTML = '<div class="empty-state"><strong>No upcoming events match.</strong>Try a wider area or open a place to add an event.<br><button class="text-btn" id="browse-venues">Show places without an event filter</button></div>';
+      container.innerHTML =
+        '<div class="empty-state"><strong>No upcoming events match.</strong>Try a wider area or open a place to add an event.<br><button class="text-btn" id="browse-venues">Show places without an event filter</button></div>';
       $("browse-venues").onclick = () => {
         $("events").value = "";
         $("events").onchange();
@@ -630,7 +631,13 @@ function switchTab(tab, h = "") {
     $("add").click();
     return;
   }
-  const social = ["home", "saved", "profile"].includes(tab);
+  const social = [
+    "home",
+    "saved",
+    "profile",
+    "notifications",
+    "thread",
+  ].includes(tab);
   $("network").classList.toggle("hidden", !social);
   $("regions").classList.toggle("hidden", social);
   if (social) {
@@ -731,6 +738,7 @@ function bindControls() {
 async function init() {
   bindControls();
   socialUI();
+  setupPosts();
   try {
     await session();
   } catch {
@@ -961,6 +969,7 @@ function extras(p) {
    .filter((r) => r[1])
    .map(([k, x]) => "<p>" + k + " · " + E(x) + "</p>")
    .join("")}
+ ${postComposer(p)}
  ${communityPanel(p)}
  <details><summary>Save to a list & private notes</summary>
  ${lists()
@@ -999,6 +1008,8 @@ function signals(p) {
   );
 }
 function wireExtras(p) {
+  if (account) loadWall(document.querySelector(".post-box .wall"));
+  else $("sign-in-post").onclick = () => switchTab("profile");
   wireCommunity(p);
   const id = p.placeId;
   $("share").onclick = async () => {
@@ -1390,6 +1401,7 @@ async function api(path, body) {
   if (!res.ok) {
     if (res.status === 401 && account) {
       account = null;
+      badge(0);
       library = guest();
       $("preferred").innerHTML = tagOptions(preferred());
       choices();
@@ -1405,6 +1417,7 @@ async function session() {
   if (account?.user.handle !== data.user?.handle) recent.length = 0;
   account = data.user ? data : null;
   library = data.library ?? guest();
+  checkAlerts();
   $("preferred").innerHTML = tagOptions(preferred());
   choices();
 }
@@ -1509,18 +1522,29 @@ async function network(tab, h = "") {
           "<p>Tap a heart on the map’s results to get started.</p>") +
         control("explore", "Explore places");
     } else if (!account) html = auth();
-    else if (tab === "profile")
+    else if (tab === "notifications") html = await inbox();
+    else if (tab === "thread")
+      html =
+        control("notifications", "← Notifications") +
+        wall("id=" + encodeURIComponent(h));
+    else if (tab === "profile") {
       html = h
         ? control("home", "← People") +
           person(await api("profile?user=" + encodeURIComponent(h)))
         : settings();
-    else if (tab === "home") {
+      html +=
+        "<h2>Place posts</h2>" +
+        wall("owner=" + encodeURIComponent(h || account.user.handle));
+    } else if (tab === "home") {
       const [{ items }, { users }] = await Promise.all([
         api("feed"),
         api("people"),
       ]);
       html =
-        '<p class="eyebrow">From your community</p><h1>Following</h1>' +
+        '<p class="eyebrow">From your community</p><h1>Following</h1><p>Open a place to share a photo or comment.</p>' +
+        control("explore", "Find a place") +
+        wall("") +
+        "<h2>Shared favorites</h2>" +
         (items
           .map(
             (x) =>
@@ -1541,15 +1565,279 @@ async function network(tab, h = "") {
     }
     if (version === socialVersion) {
       root.innerHTML = html;
+      loadWall(root.querySelector(".wall"));
       root.scrollTop = 0;
     }
   } catch (err) {
     if (version === socialVersion) root.textContent = err.message;
   }
 }
+function wall(scope) {
+  return `<div class="wall" data-scope="${E(scope)}" aria-live="polite">Loading posts…</div>`;
+}
+function postComposer(p) {
+  if (!account)
+    return '<button id="sign-in-post">Sign in to share photos and comments</button>';
+  return `<section class="post-box"><h3>Photos & comments</h3>
+ <form class="post-form" data-place="${E(p.placeId)}">
+ <textarea aria-label="Comment about this place" maxlength="1500" name="body" placeholder="What was it like here?"></textarea>
+ <label>Attach a photo<input type="file" name="photo" accept="image/jpeg,image/png,image/webp"></label>
+ <small>JPEG, PNG or WebP · up to 5 MB</small>
+ <div class="photo-preview"></div>
+ <div class="post-actions"><small>${account.user.private ? "Approved followers" : "Signed-in members"} · follows profile privacy</small><button class="publish">Post</button></div>
+ </form>${wall("place=" + encodeURIComponent(p.placeId))}</section>`;
+}
+function postCard(p, atPlace = false) {
+  const mine = p.owner === account.user.handle;
+  const user = (h) =>
+    `<button type="button" class="post-user" data-author="${E(h)}">@${E(h)}</button>`;
+  return `<article class="post-card" data-post="${p.id}">
+ <header>${user(p.owner)}<small>${E(relativeDate(p.created))} · ${p.private ? "Followers" : "Members"}</small></header>
+ ${atPlace ? "" : placeLink(p.place, p.name)}
+ ${p.photo ? `<img loading="lazy" class="place-photo" src="/api/social/post-photo?id=${p.id}" alt="Photo of ${E(p.name)} shared by @${E(p.owner)}">` : ""}
+ ${p.body ? `<p class="post-body">${E(p.body)}</p>` : ""}
+ <div class="post-actions"><button data-interact="like" aria-pressed="${p.liked}">${p.liked ? "♥ Liked" : "♡ Like"} · ${p.likes}</button>
+ <button data-interact="respond">Reply · ${p.replies.length}</button>
+ ${mine ? '<button data-interact="delete-post">Delete</button>' : ""}</div>
+ <div class="replies">${p.replies
+   .map(
+     (
+       r,
+     ) => `<div class="reply">${user(r.actor)}<small>${E(relativeDate(r.created))}</small>
+ <p class="post-body">${E(r.body)}</p>${r.actor === account.user.handle ? `<button data-interact="delete-reply" data-reply="${r.id}">Delete reply</button>` : ""}</div>`,
+   )
+   .join("")}</div>
+ <form class="reply-form hidden"><textarea name="body" required maxlength="600" aria-label="Your reply" placeholder="Write a reply…"></textarea><small>Visible to everyone who can see this post.</small><button class="publish">Send reply</button></form>
+ </article>`;
+}
+async function loadWall(root, before) {
+  if (!root || !account) return;
+  const scope = root.dataset.scope;
+  const url = "posts?" + scope + (before ? "&before=" + before : "");
+  const version = String(Number(root.dataset.version || 0) + 1);
+  root.dataset.version = version;
+  try {
+    const { items, more } = await api(url);
+    if (!root.isConnected || !account || root.dataset.version !== version)
+      return;
+    const html =
+      items.map((p) => postCard(p, scope.startsWith("place="))).join("") +
+      (more
+        ? `<button data-more="${items.at(-1).id}">Older posts</button>`
+        : "");
+    if (before) {
+      root.querySelector("[data-more]")?.remove();
+      root.insertAdjacentHTML("beforeend", html);
+    } else
+      root.innerHTML =
+        html ||
+        `<p class="post-empty">${scope.startsWith("place=") ? "Be the first to share a visit." : scope.startsWith("id=") ? "This post is no longer available." : "No posts yet."}</p>`;
+  } catch (err) {
+    root.textContent = err.message;
+  }
+}
+function badge(n) {
+  $("alerts").classList.toggle("hidden", !account);
+  $("unread").textContent = n;
+  $("unread").classList.toggle("hidden", !n);
+  $("alerts").setAttribute(
+    "aria-label",
+    n ? "Notifications, " + n + " unread" : "Notifications",
+  );
+}
+async function checkAlerts() {
+  if (!account) return badge(0);
+  const owner = account.user.handle;
+  try {
+    const data = await api("notifications");
+    if (account?.user.handle === owner) badge(data.unread);
+  } catch {
+    if (!account) badge(0);
+  }
+}
+async function inbox() {
+  const { items, unread } = await api("notifications");
+  badge(unread);
+  return `<p class="eyebrow">Activity</p><h1>Notifications</h1>
+ ${unread ? `<button data-seen="${Math.max(...items.map((x) => x.created))}">Mark all as read</button>` : ""}
+ ${
+   items
+     .map(
+       (
+         n,
+       ) => `<button class="alert-row ${n.seen ? "" : "new"}" data-thread="${n.id}" data-through="${n.created}">
+ <span>@${E(n.actor)} ${n.kind === "like" ? "liked" : "replied to"} your post at <b>${E(n.name)}</b></span><small>${n.seen ? "" : "New · "}${E(relativeDate(n.created))}</small></button>`,
+     )
+     .join("") || "<p>Likes and replies to your posts will appear here.</p>"
+ }`;
+}
+function imageData(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(Error("Could not open the photo"));
+    reader.readAsDataURL(file);
+  });
+}
+async function refreshCard(card) {
+  const id = card.dataset.post;
+  const { items } = await api("posts?id=" + id);
+  if (!card.isConnected) return;
+  if (!items.length) {
+    card.remove();
+    return;
+  }
+  const draft = card.querySelector("textarea").value;
+  const show = !card.querySelector("form").classList.contains("hidden");
+  const tmp = document.createElement("div");
+  tmp.innerHTML = postCard(
+    items[0],
+    card.closest(".wall").dataset.scope.startsWith("place="),
+  );
+  const next = tmp.firstElementChild;
+  if (show) {
+    next.querySelector("textarea").value = draft;
+    next.querySelector("form").classList.remove("hidden");
+  }
+  card.replaceWith(next);
+}
+function setupPosts() {
+  $("alerts").onclick = () => switchTab("notifications");
+  setInterval(() => {
+    if (!document.hidden && account) checkAlerts();
+  }, 30000);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && account) checkAlerts();
+  });
+  document.addEventListener("change", async (e) => {
+    const input = e.target;
+    if (!input.matches(".post-form input[type=file]")) return;
+    const preview = input.form.querySelector(".photo-preview");
+    preview.replaceChildren();
+    const file = input.files[0];
+    if (!file) return;
+    if (
+      !["image/jpeg", "image/png", "image/webp"].includes(file.type) ||
+      file.size > 5242880
+    ) {
+      input.value = "";
+      return showToast("Select a JPEG, PNG or WebP up to 5 MB", true);
+    }
+    try {
+      const src = await imageData(file);
+      if (input.files[0] !== file) return;
+      preview.innerHTML =
+        '<img alt="Selected photo"><button type="button">Remove photo</button>';
+      preview.querySelector("img").src = src;
+      preview.querySelector("button").onclick = () => {
+        input.value = "";
+        preview.replaceChildren();
+      };
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+  document.addEventListener("submit", async (e) => {
+    const form = e.target;
+    if (!form.matches(".post-form,.reply-form")) return;
+    e.preventDefault();
+    if (!account) return;
+    const button = form.querySelector("button.publish");
+    if (button.disabled) return;
+    button.disabled = true;
+    const owner = account.user.handle,
+      body = form.elements.body.value.trim();
+    try {
+      if (form.matches(".post-form")) {
+        const file = form.elements.photo.files[0];
+        if (!file && !body) throw Error("Write a comment or choose a photo");
+        const photo = file ? (await imageData(file)).split(",")[1] : null;
+        await api("post", { place: form.dataset.place, owner, body, photo });
+        form.reset();
+        form.querySelector(".photo-preview").replaceChildren();
+        if (form.isConnected)
+          await loadWall(form.parentElement.querySelector(".wall"));
+        showToast("Posted");
+      } else {
+        const card = form.closest(".post-card");
+        await api("reply", { owner, id: Number(card.dataset.post), body });
+        form.reset();
+        form.classList.add("hidden");
+        await refreshCard(card);
+      }
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  });
+  document.addEventListener("click", async (e) => {
+    const btn = e.target.closest(
+      "[data-interact],[data-more],[data-author],[data-thread],[data-seen]",
+    );
+    if (!btn || !account) return;
+    const d = btn.dataset,
+      owner = account.user.handle;
+    if (d.author)
+      return switchTab("profile", d.author === owner ? "" : d.author);
+    if (d.thread) {
+      try {
+        await api("seen", {
+          owner,
+          id: Number(d.thread),
+          through: Number(d.through),
+        });
+        return switchTab("thread", d.thread);
+      } catch (err) {
+        return showToast(err.message, true);
+      }
+    }
+    if (d.more) return loadWall(btn.closest(".wall"), d.more);
+    btn.disabled = true;
+    try {
+      if (d.seen) {
+        await api("seen", { owner, through: Number(d.seen) });
+        return switchTab("notifications");
+      }
+      const card = btn.closest(".post-card"),
+        id = Number(card.dataset.post);
+      if (d.interact === "respond") {
+        card.querySelector("form").classList.toggle("hidden");
+        card.querySelector("textarea").focus();
+        return;
+      }
+      if (d.interact === "like") {
+        await api("like", {
+          owner,
+          id,
+          liked: btn.getAttribute("aria-pressed") !== "true",
+        });
+        await refreshCard(card);
+      } else {
+        if (
+          !confirm(
+            d.reply
+              ? "Delete your reply?"
+              : "Delete your post, photo and all replies?",
+          )
+        )
+          return;
+        await api(d.interact, { owner, id: Number(d.reply || id) });
+        if (d.reply) await refreshCard(card);
+        else await loadWall(card.closest(".wall"));
+        checkAlerts();
+      }
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+}
 function socialUI() {
   $("checks").onclick = () => switchTab("queue");
   $("network").onsubmit = async (e) => {
+    if (e.target.matches(".reply-form")) return;
     e.preventDefault();
     const form = e.target,
       b = Object.fromEntries(new FormData(form));
@@ -1596,7 +1884,8 @@ function socialUI() {
         switchTab("profile", h);
         return;
       }
-      if (act === "home" || act === "explore") return switchTab(act);
+      if (act === "home" || act === "explore" || act === "notifications")
+        return switchTab(act);
       if (act === "place") {
         switchTab("explore");
         return selectPlace(h);

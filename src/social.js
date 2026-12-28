@@ -1,3 +1,4 @@
+import { posts } from "./posts.js";
 import { discovery } from "./atmosphere.js";
 import argon from "argon2";
 import sharp from "sharp";
@@ -25,6 +26,7 @@ export function social(store) {
   const run = (sql, ...args) => db.prepare(sql).run(...args),
     one = (sql, ...args) => db.prepare(sql).get(...args),
     all = (sql, ...args) => db.prepare(sql).all(...args);
+  const updates = posts(db);
   const limits = new Map();
   function limited(key, n, now) {
     for (const [k, v] of limits) if (v.end <= now) limits.delete(k);
@@ -114,6 +116,16 @@ export function social(store) {
         });
       }
       if (!me) return fail(401, "Sign in first");
+      if (["posts", "notifications", "post-photo"].includes(action)) {
+        const data = updates.read(action, url.searchParams, me);
+        if (action !== "post-photo") return ok(data);
+        if (!data) return fail(404, "Photo unavailable");
+        res.writeHead(200, {
+          "Content-Type": "image/webp",
+          "Cross-Origin-Resource-Policy": "same-origin",
+        });
+        return res.end(data);
+      }
       if (action === "rating") {
         const r = info.mine.get(url.searchParams.get("place") ?? "", me);
         return ok({ vote: r ? { ...r, tags: JSON.parse(r.tags) } : null });
@@ -181,9 +193,14 @@ export function social(store) {
         return fail(400, "Use a valid image under 5 MB and 20 megapixels");
       }
     }
+    if (action === "post") {
+      if (!me) return fail(401, "Sign in first");
+      if (limited("posts:" + me, 20, now))
+        return fail(429, "Please wait before posting again");
+    }
     let b;
     try {
-      b = await read(req);
+      b = await read(req, action === "post" ? 7100000 : 65536);
       if (!b || Array.isArray(b) || typeof b !== "object") throw Error();
     } catch {
       return fail(400, "Invalid request");
@@ -265,6 +282,22 @@ export function social(store) {
     if (!me) return fail(401, "Sign in first");
     if (["rate", "event", "cancel-event", "preferences"].includes(action))
       return send(res, ...info.submit(action, b, me, now));
+    if (
+      ["post", "reply", "like", "delete-post", "delete-reply", "seen"].includes(
+        action,
+      )
+    ) {
+      const valid = () =>
+        !!one(
+          "SELECT 1 FROM sessions WHERE token=? AND owner=? AND expires>?",
+          token,
+          me,
+          now,
+        );
+      if (!valid()) return fail(401, "Sign in first");
+      const [status, data] = await updates.write(action, b, me, now, valid);
+      return send(res, status, data);
+    }
     if (action === "logout") {
       run("DELETE FROM sessions WHERE token=?", token);
       setCookie("", 0);
