@@ -1,0 +1,336 @@
+import argon from "argon2";
+import sharp from "sharp";
+import { randomBytes, createHash } from "node:crypto";
+const digest = (x) => createHash("sha256").update(x).digest("hex");
+const hash = (x) =>
+  argon.hash(x, {
+    type: argon.argon2id,
+    memoryCost: 65536,
+    timeCost: 3,
+    parallelism: 1,
+  });
+const dummy = hash(randomBytes(32));
+const clean = (x, n) => (typeof x === "string" ? x.trim().slice(0, n) : "");
+export function social(store) {
+  const db = store.db;
+  db.exec(`
+ CREATE TABLE IF NOT EXISTS members(handle TEXT PRIMARY KEY, password_hash TEXT NOT NULL, name TEXT,bio TEXT DEFAULT '',city TEXT DEFAULT '',private INTEGER DEFAULT 1,avatar BLOB);
+ CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, owner TEXT,expires INTEGER);
+ CREATE TABLE IF NOT EXISTS edges(owner TEXT,target TEXT,kind TEXT,PRIMARY KEY(owner,target));
+ CREATE TABLE IF NOT EXISTS saves(owner TEXT,place TEXT,lists TEXT,note TEXT,shared INTEGER,updated INTEGER,PRIMARY KEY(owner,place));
+ CREATE TABLE IF NOT EXISTS flags(owner TEXT,target TEXT,reason TEXT,created INTEGER,PRIMARY KEY(owner,target));
+ `);
+  const run = (sql, ...args) => db.prepare(sql).run(...args),
+    one = (sql, ...args) => db.prepare(sql).get(...args),
+    all = (sql, ...args) => db.prepare(sql).all(...args);
+  const limits = new Map();
+  function limited(key, n, now) {
+    for (const [k, v] of limits) if (v.end <= now) limits.delete(k);
+    if (!limits.has(key)) limits.set(key, { count: 0, end: now + 900000 });
+    return ++limits.get(key).count > n;
+  }
+  const edge = (a, b) =>
+    one("SELECT kind FROM edges WHERE owner=? AND target=?", a, b)?.kind;
+  const blocked = (a, b) => edge(a, b) === "block" || edge(b, a) === "block";
+  return async function handle(req, res, url, read, send, now) {
+    const action = url.pathname.slice("/api/social/".length);
+    const fail = (code, msg) => send(res, code, { error: msg }),
+      ok = (data = { ok: true }) => send(res, 200, data);
+    const tls = !!req.socket.encrypted;
+    const host = req.headers.host;
+    if (!tls && !/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(host))
+      return fail(403, "HTTPS required");
+    const cookie = "tp2_" + req.socket.localPort;
+    const token = digest(
+      req.headers.cookie
+        ?.split("; ")
+        .find((v) => v.startsWith(cookie + "="))
+        ?.slice(cookie.length + 1) ?? "",
+    );
+    const setCookie = (value, age) =>
+      res.setHeader(
+        "Set-Cookie",
+        cookie +
+          "=" +
+          value +
+          "; Path=/api/social; HttpOnly; SameSite=Strict; Max-Age=" +
+          age +
+          (tls ? "; Secure" : ""),
+      );
+    const me =
+      one("SELECT owner FROM sessions WHERE token=? AND expires>?", token, now)
+        ?.owner ?? "";
+    const profile = (h) => {
+      const p = one(
+        "SELECT handle,name,bio,city,private,avatar IS NOT NULL AS photo FROM members WHERE handle=?",
+        h,
+      );
+      if (!p || blocked(me, h)) return null;
+      const relation = edge(me, h);
+      if (p.private && me !== h && relation !== "follow")
+        return { handle: h, private: 1, locked: true, relation };
+      const favorites = all(
+        "SELECT place,name FROM saves JOIN places ON place=place_id WHERE owner=? AND shared=1 AND status IN ('active','unverified') ORDER BY updated DESC",
+        h,
+      );
+      return { ...p, relation, favorites };
+    };
+    if (req.method === "GET") {
+      const h = clean(url.searchParams.get("user"), 24);
+      if (action === "me") {
+        if (!me) return ok({ user: null });
+        const entries = all("SELECT * FROM saves WHERE owner=?", me).map(
+          (r) => [
+            r.place,
+            { lists: JSON.parse(r.lists), note: r.note, shared: !!r.shared },
+          ],
+        );
+        const links = all("SELECT target,kind FROM edges WHERE owner=?", me);
+        const followers = all(
+          "SELECT owner,kind FROM edges WHERE target=? AND kind IN ('follow','pending')",
+          me,
+        );
+        return ok({
+          user: profile(me),
+          library: Object.fromEntries(entries),
+          links,
+          followers,
+        });
+      }
+      if (!me) return fail(401, "Sign in first");
+      if (action === "people") {
+        const users = all(
+          "SELECT handle FROM members WHERE handle<>? AND instr(handle,?)>0 ORDER BY handle LIMIT 40",
+          me,
+          h.toLowerCase(),
+        )
+          .map((r) => profile(r.handle))
+          .filter(Boolean);
+        return ok({ users });
+      }
+      if (action === "feed")
+        return ok({
+          items: all(
+            `SELECT s.owner,s.place,p.name,s.updated FROM saves s JOIN edges e ON e.target=s.owner JOIN places p ON p.place_id=s.place WHERE e.owner=? AND e.kind='follow' AND s.shared=1 AND p.status IN ('active','unverified') ORDER BY updated DESC LIMIT 50`,
+            me,
+          ),
+        });
+      const p = profile(h);
+      if (!p) return fail(404, "Profile unavailable");
+      if (action === "profile") return ok(p);
+      if (action === "avatar" && p.photo) {
+        res.writeHead(200, { "Content-Type": "image/webp" });
+        return res.end(
+          one("SELECT avatar FROM members WHERE handle=?", h).avatar,
+        );
+      }
+      return fail(404, "Unavailable");
+    }
+    if (
+      req.method !== "POST" ||
+      req.headers["x-thirdplace"] !== "social" ||
+      req.headers.origin !== (tls ? "https://" : "http://") + host ||
+      req.headers["sec-fetch-site"] === "cross-site"
+    )
+      return fail(403, "Invalid origin");
+    const ip = req.socket.remoteAddress;
+    if (limited("all:" + ip, 300, now))
+      return fail(429, "Please try again later");
+    if (action === "avatar" && me) {
+      if (
+        !["image/jpeg", "image/png", "image/webp"].includes(
+          req.headers["content-type"],
+        )
+      )
+        return fail(415, "Use JPEG, PNG or WebP");
+      if (limited("photos:" + me, 12, now))
+        return fail(429, "Please try again later");
+      try {
+        const data = await read(req, 5 * 1024 * 1024, true);
+        const image = sharp(data, { limitInputPixels: 20000000 });
+        if (!["png", "jpeg", "webp"].includes((await image.metadata()).format))
+          throw Error();
+        const avatar = await image
+          .rotate()
+          .resize(400, 400)
+          .webp({ quality: 84 })
+          .toBuffer();
+        run("UPDATE members SET avatar=? WHERE handle=?", avatar, me);
+        return ok();
+      } catch {
+        return fail(400, "Use a valid image under 5 MB and 20 megapixels");
+      }
+    }
+    let b;
+    try {
+      b = await read(req);
+      if (!b || Array.isArray(b) || typeof b !== "object") throw Error();
+    } catch {
+      return fail(400, "Invalid request");
+    }
+    const h = clean(b.handle, 25).toLowerCase();
+    if (action === "register" || action === "login" || action === "password") {
+      if (
+        limited("auth:" + ip, 30, now) ||
+        limited("user:" + (me || h), 8, now)
+      )
+        return fail(429, "Try again in 15 minutes");
+      const change = action === "password";
+      if (change && !me) return fail(401, "Sign in first");
+      if (!change && !/^[a-z0-9_]{3,24}$/.test(h))
+        return fail(400, "Use 3–24 letters, numbers or underscores");
+      if (
+        typeof b.password !== "string" ||
+        b.password.length > 128 ||
+        b.password.trim().length < 15
+      )
+        return fail(400, "Use a passphrase of 15–128 characters");
+      const user = change ? me : h;
+      if (action === "register") {
+        const encoded = await hash(b.password);
+        if (
+          !run(
+            "INSERT OR IGNORE INTO members(handle,password_hash,name) VALUES(?,?,?)",
+            h,
+            encoded,
+            h,
+          ).changes
+        )
+          return fail(409, "Username unavailable");
+      } else {
+        const record = one(
+          "SELECT password_hash FROM members WHERE handle=?",
+          user,
+        );
+        const secret = change ? b.current : b.password;
+        if (
+          typeof secret !== "string" ||
+          secret.length > 128 ||
+          !(await argon.verify(
+            record?.password_hash ?? (await dummy),
+            secret,
+          )) ||
+          !record
+        )
+          return fail(401, "Invalid username or passphrase");
+        if (change) {
+          const replacement = await hash(b.password);
+          if (
+            !run(
+              "UPDATE members SET password_hash=? WHERE handle=? AND password_hash=?",
+              replacement,
+              user,
+              record.password_hash,
+            ).changes
+          )
+            return fail(409, "Sign in again");
+          run("DELETE FROM sessions WHERE owner=?", user);
+        } else if (
+          one("SELECT password_hash FROM members WHERE handle=?", user)
+            .password_hash !== record.password_hash
+        )
+          return fail(401, "Sign in again");
+      }
+      const fresh = randomBytes(32).toString("hex");
+      run("DELETE FROM sessions WHERE token=? OR expires<=?", token, now);
+      run(
+        "INSERT INTO sessions VALUES(?,?,?)",
+        digest(fresh),
+        user,
+        now + 7 * 86400000,
+      );
+      setCookie(fresh, 604800);
+      return ok();
+    }
+    if (!me) return fail(401, "Sign in first");
+    if (action === "logout") {
+      run("DELETE FROM sessions WHERE token=?", token);
+      setCookie("", 0);
+      return ok();
+    }
+    if (action === "edit") {
+      run(
+        "UPDATE members SET name=?,bio=?,city=?,private=? WHERE handle=?",
+        clean(b.name, 50) || me,
+        clean(b.bio, 300),
+        clean(b.city, 64),
+        Number(b.private !== false),
+        me,
+      );
+      return ok();
+    }
+    if (action === "save") {
+      if (b.owner !== me)
+        return fail(409, "Account changed. Reload before saving.");
+      if (
+        typeof b.place !== "string" ||
+        !store.getPlace(b.place) ||
+        !Array.isArray(b.lists) ||
+        b.lists.length > 40
+      )
+        return fail(400, "Invalid place or lists");
+      const lists = [
+        ...new Set(b.lists.map((x) => clean(x, 60)).filter(Boolean)),
+      ];
+      const shared = Number(b.shared === true && lists.includes("Favorites"));
+      const note = typeof b.note === "string" ? b.note.slice(0, 500) : "";
+      if (!lists.length && !note)
+        run("DELETE FROM saves WHERE owner=? AND place=?", me, b.place);
+      else
+        run(
+          "INSERT INTO saves VALUES(?,?,?,?,?,?) ON CONFLICT(owner,place) DO UPDATE SET lists=excluded.lists,note=excluded.note,shared=excluded.shared,updated=CASE WHEN saves.shared=excluded.shared THEN saves.updated ELSE excluded.updated END",
+          me,
+          b.place,
+          JSON.stringify(lists),
+          note,
+          shared,
+          now,
+        );
+      return ok();
+    }
+    if (!h || h === me || !one("SELECT handle FROM members WHERE handle=?", h))
+      return fail(400, "Invalid member");
+    if (action === "block") {
+      run(
+        "DELETE FROM edges WHERE owner=? AND target=? AND kind<>?",
+        h,
+        me,
+        "block",
+      );
+      run("INSERT OR REPLACE INTO edges VALUES(?,?,'block')", me, h);
+    } else if (action === "unblock")
+      run(
+        "DELETE FROM edges WHERE owner=? AND target=? AND kind='block'",
+        me,
+        h,
+      );
+    else if (blocked(me, h)) return fail(403, "Unavailable");
+    else if (action === "follow")
+      run(
+        "INSERT OR IGNORE INTO edges VALUES(?,?,?)",
+        me,
+        h,
+        profile(h).private ? "pending" : "follow",
+      );
+    else if (action === "unfollow")
+      run("DELETE FROM edges WHERE owner=? AND target=?", me, h);
+    else if (action === "accept")
+      run(
+        "UPDATE edges SET kind='follow' WHERE owner=? AND target=? AND kind='pending'",
+        h,
+        me,
+      );
+    else if (action === "remove")
+      run("DELETE FROM edges WHERE owner=? AND target=?", h, me);
+    else if (action === "report" && clean(b.reason, 500))
+      run(
+        "INSERT OR REPLACE INTO flags VALUES(?,?,?,?)",
+        me,
+        h,
+        clean(b.reason, 500),
+        now,
+      );
+    else return fail(400, "Invalid action");
+    return ok();
+  };
+}

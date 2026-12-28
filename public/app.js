@@ -265,7 +265,7 @@ async function selectPlace(placeId, { pan = true } = {}) {
       recent.length,
       ...[placeId, ...recent.filter((x) => x !== placeId)].slice(0, 25),
     );
-    localStorage.setItem("tp-recent", JSON.stringify(recent));
+    if (!account) localStorage.setItem("tp-recent", JSON.stringify(recent));
     renderDetail();
   } catch {
     document.getElementById("detail-content").innerHTML =
@@ -579,7 +579,24 @@ function renderQueue() {
     }),
   );
 }
-function switchTab(tab) {
+function switchTab(tab, h = "") {
+  if (tab === "create") {
+    switchTab("explore");
+    $("add").click();
+    return;
+  }
+  const social = ["home", "saved", "profile"].includes(tab);
+  $("network").classList.toggle("hidden", !social);
+  $("regions").classList.toggle("hidden", social);
+  if (social) {
+    closeDetail();
+    network(tab, h);
+  } else socialVersion++;
+  if (tab === "explore") {
+    choices();
+    renderPlaces();
+    renderMarkers();
+  }
   state.tab = tab;
   document
     .querySelectorAll(".tab-btn")
@@ -663,6 +680,12 @@ function bindControls() {
 }
 async function init() {
   bindControls();
+  socialUI();
+  try {
+    await session();
+  } catch {
+    showToast("Account unavailable", true);
+  }
   initMap();
   setup();
   let t;
@@ -697,7 +720,7 @@ async function init() {
   if (id) selectPlace(id);
 }
 const $ = (id) => document.getElementById(id);
-const library = JSON.parse(localStorage.getItem("tp-library") || "{}");
+let library = JSON.parse(localStorage.getItem("tp-library") || "{}");
 const recent = JSON.parse(localStorage.getItem("tp-recent") || "[]");
 const lists = () => [
   ...new Set([
@@ -721,7 +744,8 @@ function save(id, list) {
   entry.lists = entry.lists.includes(list)
     ? entry.lists.filter((x) => x !== list)
     : [...entry.lists, list];
-  localStorage.setItem("tp-library", JSON.stringify(library));
+  if (!entry.lists.includes("Favorites")) entry.shared = false;
+  persist(id);
   choices();
   renderPlaces();
   renderMarkers();
@@ -821,7 +845,7 @@ function extras(p) {
        `<button data-list="${E(l)}">${library[id]?.lists.includes(l) ? "✓ " : ""}${E(l)}</button>`,
    )
    .join("")}
- <button id="custom">+ New list</button><textarea id="note" maxlength="500" placeholder="Private note on this device">${E(library[id]?.note)}</textarea></details>
+ <button id="custom">+ New list</button><textarea id="note" maxlength="500" placeholder="Private note">${E(library[id]?.note)}</textarea></details>
  <h3>Right now</h3><div id="signals">${signals(p)}</div>
  <details><summary>I'm here · Send a live update</summary>
  ${Object.entries({
@@ -864,7 +888,7 @@ function wireExtras(p) {
   };
   $("note").oninput = (e) => {
     (library[id] ??= { lists: [] }).note = e.target.value;
-    localStorage.setItem("tp-library", JSON.stringify(library));
+    persist(id);
   };
   $("custom").onclick = () => {
     const l = prompt("New list name")?.trim();
@@ -975,5 +999,273 @@ function setup() {
       if (state.tab === "explore") fetchPlaces(true);
     }
   }, 60000);
+}
+let account = null,
+  authMode = "login",
+  socialVersion = 0;
+const E = escapeHtml;
+async function api(path, body) {
+  const headers = { "X-ThirdPlace": "social" };
+  const opts = { headers };
+  if (body) {
+    opts.method = "POST";
+    headers["Content-Type"] =
+      body instanceof File ? body.type : "application/json";
+    opts.body = body instanceof File ? body : JSON.stringify(body);
+  }
+  const res = await fetch("/api/social/" + path, opts);
+  const data = await res.json();
+  if (!res.ok) {
+    if (res.status === 401 && account) {
+      account = null;
+      library = guest();
+      choices();
+      switchTab("profile");
+    }
+    throw Error(data.error || "Request failed");
+  }
+  return data;
+}
+const guest = () => JSON.parse(localStorage.getItem("tp-library") || "{}");
+async function session() {
+  const data = await api("me");
+  if (account?.user.handle !== data.user?.handle) recent.length = 0;
+  account = data.user ? data : null;
+  library = data.library ?? guest();
+  choices();
+}
+let writes = Promise.resolve();
+function persist(id) {
+  if (!account) {
+    localStorage.setItem("tp-library", JSON.stringify(library));
+    return;
+  }
+  const owner = account.user.handle;
+  const entry = structuredClone(library[id]);
+  writes = writes
+    .then(async () => {
+      if (account?.user.handle === owner)
+        await api("save", { ...entry, place: id, owner });
+    })
+    .catch((err) => showToast("Save failed · " + err.message, true));
+}
+const control = (act, label, h = "") =>
+  `<button type="button" data-act="${act}" data-user="${E(h)}">${E(label)}</button>`;
+const member = (h) => control("visit", "@" + h, h);
+function auth() {
+  const reg = authMode === "register";
+  return `<section class="socialcard login"><p class="eyebrow">Your ThirdPlace</p><h1>${reg ? "Create your profile" : "Welcome back"}</h1>
+ <p>Save your favorite spots and follow people who share your interests.</p>
+ <form id="credentials"><label>Username<input name="handle" autocomplete="username" required pattern="[A-Za-z0-9_]{3,24}" maxlength="24" placeholder="3–24 letters, numbers or underscores"></label>
+ <label>Passphrase<input type="password" name="password" autocomplete="${reg ? "new-password" : "current-password"}" required minlength="15" maxlength="128" placeholder="At least 15 characters"></label>
+ ${reg ? "<p>Private by default. Use a unique passphrase and save it in a password manager. This preview has no email recovery.</p>" : ""}
+ <button class="primary">${reg ? "Create account" : "Sign in"}</button></form>${control("mode", reg ? "Sign in instead" : "Create an account")}</section>`;
+}
+function portrait(p) {
+  return p.photo
+    ? `<img class="avatar" alt="" src="/api/social/avatar?user=${p.handle}">`
+    : `<span class="avatar">${E((p.name || p.handle)[0].toUpperCase())}</span>`;
+}
+function placeLink(id, name) {
+  return control("place", name + " ↗", id);
+}
+function person(p, own = false) {
+  const h = p.handle;
+  return `<section class="socialcard"><div class="identity">${portrait(p)}<div><h2>${E(p.name || h)}</h2>@${h} · ${p.private ? "Private" : "Public"}</div></div><p>${E(p.city)}</p><p>${E(p.bio)}</p>
+ ${own ? "" : control(p.relation ? "unfollow" : "follow", p.relation === "pending" ? "Cancel request" : p.relation ? "Unfollow" : p.private ? "Request to follow" : "Follow", h) + control("report", "Report", h) + control("block", "Block", h)}
+ ${p.locked ? "<p>Only approved followers can see this profile.</p>" : "<h3>Shared favorites</h3>" + (p.favorites.map((x) => placeLink(x.place, x.name)).join("") || "<p>No shared favorites yet.</p>")}</section>`;
+}
+function settings() {
+  const { user: p, links, followers } = account;
+  const group = (kind) => links.filter((x) => x.kind === kind);
+  return (
+    person(p, true) +
+    `<section class="socialcard"><h3>Edit profile</h3>
+ <form id="settings"><label>Display name<input name="name" maxlength="50" value="${E(p.name)}"></label>
+ <label>Neighborhood or city<input name="city" maxlength="64" value="${E(p.city)}"></label>
+ <label>Bio<textarea name="bio" maxlength="300">${E(p.bio)}</textarea></label>
+ <label><input type="checkbox" name="private" ${p.private ? "checked" : ""}> Private profile</label><p>Public profiles are visible to signed-in members. Private profiles require approval. Notes always stay private.</p>
+ <button class="primary">Save profile</button></form>
+ <form id="avatar"><label>Profile photo · JPEG, PNG or WebP up to 5 MB<input type="file" name="photo" accept="image/jpeg,image/png,image/webp" required></label><button>Upload photo</button></form></section>
+ <section class="socialcard"><h3>Following · ${group("follow").length}</h3>${group(
+   "follow",
+ )
+   .map((x) => member(x.target))
+   .join("")}
+ <h3>Followers & requests</h3>${followers.map((x) => "<div>" + member(x.owner) + (x.kind === "pending" ? control("accept", "Approve", x.owner) : "") + control("remove", x.kind === "pending" ? "Decline" : "Remove", x.owner) + "</div>").join("") || "No followers yet"}
+ <h3>Blocked</h3>${
+   group("block")
+     .map((x) => control("unblock", "Unblock @" + x.target, x.target))
+     .join("") || "No blocked accounts"
+ }</section>
+ <section class="socialcard"><h3>Account security</h3><details><summary>Change passphrase and revoke other sessions</summary><form id="password"><label>Current passphrase<input required type="password" name="current" autocomplete="current-password"></label><label>New passphrase<input required minlength="15" maxlength="128" type="password" name="password" autocomplete="new-password"></label><button>Change passphrase</button></form></details>${control("logout", "Sign out")}</section>`
+  );
+}
+async function network(tab, h = "") {
+  const version = ++socialVersion;
+  const root = $("network");
+  root.innerHTML = "<p>Loading…</p>";
+  try {
+    await writes;
+    if (account) await session();
+    if (version !== socialVersion) return;
+    let html = "";
+    if (tab === "saved") {
+      const rows = await Promise.all(
+        Object.entries(library)
+          .filter(([, v]) => v.lists.length || v.note)
+          .map(async ([id, v]) => {
+            const { place } = await (
+              await fetch("/api/places/" + encodeURIComponent(id))
+            ).json();
+            if (!place) return "";
+            return `<section class="socialcard"><p class="eyebrow">${E(v.lists.join(" · ") || "Notes")}</p>${placeLink(id, place.name)}<p>${E(v.note)}</p>${account && v.lists.includes("Favorites") ? control("shareFavorite", v.shared ? "Remove from profile" : "Share on profile", id) : ""}</section>`;
+          }),
+      );
+      html =
+        "<h1>Saved places</h1><p>" +
+        (account
+          ? "Private until you share a favorite."
+          : "Stored in this browser. Sign in to use account lists.") +
+        "</p>" +
+        (account && Object.keys(guest()).length
+          ? control("import", "Import this browser’s saved places and notes")
+          : "") +
+        (rows.join("") ||
+          "<p>Tap a heart on the map’s results to get started.</p>") +
+        control("explore", "Explore places");
+    } else if (!account) html = auth();
+    else if (tab === "profile")
+      html = h
+        ? control("home", "← People") +
+          person(await api("profile?user=" + encodeURIComponent(h)))
+        : settings();
+    else if (tab === "home") {
+      const [{ items }, { users }] = await Promise.all([
+        api("feed"),
+        api("people"),
+      ]);
+      html =
+        '<p class="eyebrow">From your community</p><h1>Following</h1>' +
+        (items
+          .map(
+            (x) =>
+              '<section class="socialcard">' +
+              member(x.owner) +
+              " shared a favorite · " +
+              E(relativeDate(x.updated)) +
+              "<br>" +
+              placeLink(x.place, x.name) +
+              "</section>",
+          )
+          .join("") ||
+          "<p>Follow people to see the places they share here.</p>") +
+        '<section class="socialcard"><h2>Find people</h2><form id="find"><input name="query" aria-label="Username" placeholder="Search usernames"><button>Search</button></form><div id="matches">' +
+        (users.map((x) => member(x.handle)).join("") ||
+          "No other members yet.") +
+        "</div></section>";
+    }
+    if (version === socialVersion) {
+      root.innerHTML = html;
+      root.scrollTop = 0;
+    }
+  } catch (err) {
+    if (version === socialVersion) root.textContent = err.message;
+  }
+}
+function socialUI() {
+  $("checks").onclick = () => switchTab("queue");
+  $("network").onsubmit = async (e) => {
+    e.preventDefault();
+    const form = e.target,
+      b = Object.fromEntries(new FormData(form));
+    const btn = form.querySelector("button");
+    btn.disabled = true;
+    try {
+      if (form.id === "find") {
+        const { users } = await api(
+          "people?user=" + encodeURIComponent(b.query),
+        );
+        $("matches").innerHTML =
+          users.map((p) => member(p.handle)).join("") || "No matches";
+        return;
+      }
+      if (form.id === "credentials") {
+        await api(authMode, b);
+        form.reset();
+        await session();
+        authMode = "login";
+      }
+      if (form.id === "settings")
+        await api("edit", { ...b, private: !!b.private });
+      if (form.id === "avatar") await api("avatar", b.photo);
+      if (form.id === "password") await api("password", b);
+      showToast(form.id === "credentials" ? "Signed in" : "Changes saved");
+      switchTab("profile");
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+  $("network").onclick = async (e) => {
+    const b = e.target.closest("[data-act]");
+    if (!b) return;
+    const { act, user: h } = b.dataset;
+    b.disabled = true;
+    try {
+      if (act === "mode") {
+        authMode = authMode === "register" ? "login" : "register";
+        return network(state.tab);
+      }
+      if (act === "visit") {
+        switchTab("profile", h);
+        return;
+      }
+      if (act === "home" || act === "explore") return switchTab(act);
+      if (act === "place") {
+        switchTab("explore");
+        return selectPlace(h);
+      }
+      if (act === "logout") {
+        await writes;
+        await api("logout", {});
+        location.replace("/");
+        return;
+      }
+      if (act === "shareFavorite") {
+        library[h].shared = !library[h].shared;
+        persist(h);
+        return network("saved");
+      }
+      if (act === "import") {
+        for (const [id, v] of Object.entries(guest())) {
+          const old = library[id];
+          library[id] = {
+            lists: [...new Set([...(old?.lists || []), ...v.lists])],
+            note: old?.note || v.note,
+            shared: old?.shared ?? false,
+          };
+          persist(id);
+        }
+        return network("saved");
+      }
+      const reason = act === "report" ? prompt("What should we review?") : "";
+      if (act === "report" && !reason) return;
+      await api(act, { handle: h, reason });
+      if (act === "report") {
+        showToast("Report sent for review");
+        return;
+      }
+      switchTab(
+        act === "block" ? "home" : "profile",
+        ["follow", "unfollow"].includes(act) ? h : "",
+      );
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  };
 }
 init();

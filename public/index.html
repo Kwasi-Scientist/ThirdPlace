@@ -9,20 +9,16 @@
       content="Find work-friendly cafes, libraries, parks, and community spaces with freshness you can trust."
     />
     <title>ThirdPlace — Find your place to stay awhile</title>
-    <link rel="preconnect" href="https://unpkg.com" />
+
     <link rel="preconnect" href="https://tile.openstreetmap.org" />
+    <link rel="stylesheet" href="/vendor/leaflet/leaflet.css" crossorigin="" />
     <link
       rel="stylesheet"
-      href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
-      crossorigin=""
+      href="/vendor/leaflet.markercluster/MarkerCluster.css"
     />
     <link
       rel="stylesheet"
-      href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css"
-    />
-    <link
-      rel="stylesheet"
-      href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css"
+      href="/vendor/leaflet.markercluster/MarkerCluster.Default.css"
     />
     <link rel="stylesheet" href="/styles.css" />
   </head>
@@ -35,11 +31,18 @@
         ><span>ThirdPlace</span>
       </a>
       <nav class="view-tabs" aria-label="Primary navigation">
+        <button class="tab-btn" data-tab="home">Home</button>
         <button class="tab-btn active" data-tab="explore">Explore</button>
-        <button class="tab-btn" data-tab="queue">
-          Community checks <span id="queue-badge" class="badge">0</span>
-        </button>
+        <button class="tab-btn" data-tab="create">＋ Create</button>
+        <button class="tab-btn" data-tab="saved">Saved</button>
+        <button class="tab-btn" data-tab="profile">Profile</button>
       </nav>
+      <button id="checks">
+        Community checks <span id="queue-badge" class="badge">0</span>
+      </button>
+    </header>
+    <main id="network" class="hidden"></main>
+    <div id="regions">
       <div class="region-switcher" role="group" aria-label="Choose a region">
         <button class="region-btn active" data-region="">All areas</button>
         <button class="region-btn" data-region="brooklyn">Brooklyn</button>
@@ -50,7 +53,7 @@
           Westchester
         </button>
       </div>
-    </header>
+    </div>
     <main id="explore-view" class="explore-view">
       <section class="discovery-rail" aria-label="Place discovery">
         <div class="rail-intro">
@@ -225,11 +228,8 @@
       <div id="queue-list" class="queue-list"></div>
     </main>
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-    <script
-      src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
-      crossorigin=""
-    ></script>
-    <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
+    <script src="/vendor/leaflet/leaflet.js" crossorigin=""></script>
+    <script src="/vendor/leaflet.markercluster/leaflet.markercluster.js"></script>
     <script type="module" src="/app.js"></script>
     <dialog id="suggest">
       <form id="proposal">

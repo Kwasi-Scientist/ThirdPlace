@@ -9,6 +9,10 @@
     "demo": "node src/cli.js"
   },
   "dependencies": {
-    "opening_hours": "^3.16.0"
+    "argon2": "^0.45.3",
+    "leaflet": "^1.9.4",
+    "leaflet.markercluster": "^1.5.3",
+    "opening_hours": "^3.16.0",
+    "sharp": "^0.35.6"
   }
 }
