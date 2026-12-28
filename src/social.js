@@ -8,6 +8,9 @@ import { profiles } from "./profiles.js";
 import { collections } from "./collections.js";
 import { events } from "./events.js";
 import { placePhotos } from "./place-photos.js";
+import { notifications, DELIVERY } from "./notifications.js";
+import { moderation, isStaff, roleOf, statusOf } from "./moderation.js";
+import { accounts } from "./accounts.js";
 import { processImage } from "./media.js";
 import argon from "argon2";
 import sharp from "sharp";
@@ -44,7 +47,25 @@ export function social(store) {
   const collectionApi = collections(db);
   const eventApi = events(db);
   const photoApi = placePhotos(db, store);
+  const notifyApi = notifications(db);
+  const moderationApi = moderation(db, store);
+  const accountApi = accounts(db);
   const limits = new Map();
+  const noteBadges = (handle, now) => {
+    for (const badge of reputationApi.takeEarned()) {
+      if (badge === "Early Adopter") continue;
+      notifyApi.emit({
+        owner: handle,
+        kind: "badge",
+        targetType: "badge",
+        target: badge,
+        groupKey: "badge:" + badge,
+        title: "You earned the " + badge + " badge",
+        href: "profile:",
+        now,
+      });
+    }
+  };
   function limited(key, n, now) {
     for (const [k, v] of limits) if (v.end <= now) limits.delete(k);
     if (!limits.has(key)) limits.set(key, { count: 0, end: now + 900000 });
@@ -78,9 +99,14 @@ export function social(store) {
           age +
           (tls ? "; Secure" : ""),
       );
-    const me =
+    const sessionOwner =
       one("SELECT owner FROM sessions WHERE token=? AND expires>?", token, now)
         ?.owner ?? "";
+    const sessionStatus = sessionOwner ? statusOf(db, sessionOwner) : "";
+    const me =
+      sessionOwner && sessionStatus !== "suspended" && sessionStatus !== "deleted"
+        ? sessionOwner
+        : "";
     const profile = (h) => {
       const p = one(
         "SELECT handle,name,bio,city,private,avatar IS NOT NULL AS photo FROM members WHERE handle=?",
@@ -101,7 +127,17 @@ export function social(store) {
         if (!extra.shown.photos) p.photo = 0;
       }
       delete extra.shown;
-      return { ...p, relation, favorites, ...extra };
+      return {
+        ...p,
+        relation,
+        favorites,
+        ...extra,
+        role: me === h ? roleOf(db, h) : undefined,
+        warning:
+          me === h && statusOf(db, h) === "warned"
+            ? "Your account has a moderator warning. Please follow community guidelines."
+            : undefined,
+      };
     };
     if (req.method === "GET") {
       const h = clean(url.searchParams.get("user"), 24);
@@ -137,6 +173,7 @@ export function social(store) {
           library: Object.fromEntries(entries),
           links,
           followers,
+          prefs: notifyApi.prefs(me),
         });
       }
       if (action === "collection") {
@@ -175,7 +212,26 @@ export function social(store) {
       if (action === "collections")
         return ok({ ...collectionApi.list(me), invites: collectionApi.invites(me) });
       if (action === "my-events") return ok(eventApi.mine(me, now));
-      if (["posts", "notifications", "post-photo"].includes(action)) {
+      if (action === "notifications") {
+        const data = updates.read("notifications", url.searchParams, me);
+        return ok(notifyApi.merge(me, data.items));
+      }
+      if (action === "notification-prefs")
+        return ok({ prefs: notifyApi.prefs(me), delivery: DELIVERY });
+      if (action === "moderation") {
+        if (!isStaff(roleOf(db, me))) return fail(403, "Moderator access required");
+        return ok(moderationApi.queue());
+      }
+      if (action === "export") {
+        const payload = accountApi.exportAccount(me);
+        if (!payload) return fail(404, "Account unavailable");
+        res.writeHead(200, {
+          "Content-Type": "application/json; charset=utf-8",
+          "Content-Disposition": 'attachment; filename="thirdplace-export.json"',
+        });
+        return res.end(JSON.stringify(payload));
+      }
+      if (["posts", "post-photo"].includes(action)) {
         const data = updates.read(action, url.searchParams, me);
         if (action !== "post-photo") return ok(data);
         if (!data) return fail(404, "Photo unavailable");
@@ -386,6 +442,11 @@ export function social(store) {
           !record
         )
           return fail(401, "Invalid username or passphrase");
+        if (
+          !change &&
+          ["suspended", "deleted"].includes(statusOf(db, user))
+        )
+          return fail(403, "This account is unavailable");
         if (change) {
           const replacement = await hash(b.password);
           if (
@@ -414,13 +475,16 @@ export function social(store) {
       );
       setCookie(fresh, 604800);
       if (action === "register") reputationApi.award(h, now);
+      else noteBadges(user, now);
       return ok();
     }
     if (!me) return fail(401, "Sign in first");
     if (["rate", "event", "cancel-event", "preferences"].includes(action)) {
       const result = info.submit(action, b, me, now);
-      if (result[0] === 200 && action === "rate")
+      if (result[0] === 200 && action === "rate") {
         reputationApi.record(me, "rating", b.place, now);
+        noteBadges(me, now);
+      }
       if (result[0] === 200 && action === "event" && Array.isArray(b.invites)) {
         const created = one(
           "SELECT id FROM events WHERE place=? AND title=? AND starts=?",
@@ -431,24 +495,163 @@ export function social(store) {
         if (created)
           for (const handle of b.invites.slice(0, 40)) {
             const invited = clean(handle, 24).toLowerCase();
-            if (one("SELECT 1 FROM members WHERE handle=?", invited))
+            if (
+              invited !== me &&
+              one("SELECT 1 FROM members WHERE handle=?", invited) &&
+              !blocked(me, invited)
+            ) {
               run(
                 "INSERT OR IGNORE INTO event_invites(event_id,handle) VALUES(?,?)",
                 created.id,
                 invited,
               );
+              notifyApi.emit({
+                owner: invited,
+                kind: "event-invite",
+                actor: me,
+                targetType: "event",
+                target: String(created.id),
+                groupKey: "event-invite:" + created.id,
+                title: `@${me} invited you to ${String(b.title || "a gathering").trim()}`,
+                href: "event:" + created.id,
+                now,
+              });
+            }
           }
+      }
+      if (result[0] === 200 && action === "cancel-event") {
+        const guests = all(
+          "SELECT owner FROM event_rsvps WHERE event_id=?",
+          b.id,
+        );
+        const title =
+          one("SELECT title FROM events WHERE id=?", b.id)?.title || "A gathering";
+        for (const guest of guests)
+          notifyApi.emit({
+            owner: guest.owner,
+            kind: "event-cancel",
+            actor: me,
+            targetType: "event",
+            target: String(b.id),
+            groupKey: "event-cancel:" + b.id,
+            title: `${title} was canceled`,
+            href: "event:" + b.id,
+            now,
+          });
       }
       return send(res, ...result);
     }
-    if (action.startsWith("collection-"))
-      return send(res, ...(await collectionApi.write(action, b, me, now)));
-    if (action.startsWith("event-"))
-      return send(res, ...eventApi.write(action, b, me, now));
+    if (action.startsWith("collection-")) {
+      const result = await collectionApi.write(action, b, me, now);
+      if (result[0] < 300 && action === "collection-invite") {
+        const handle = clean(b.handle, 24).toLowerCase();
+        const title =
+          one("SELECT title FROM collections WHERE id=?", b.id)?.title ||
+          "a collection";
+        notifyApi.emit({
+          owner: handle,
+          kind: "collection-invite",
+          actor: me,
+          targetType: "collection",
+          target: String(b.id),
+          groupKey: "collection-invite:" + b.id,
+          title: `@${me} invited you to ${title}`,
+          href: "collection:" + b.id,
+          now,
+        });
+      }
+      return send(res, ...result);
+    }
+    if (action.startsWith("event-")) {
+      const result = eventApi.write(action, b, me, now);
+      if (result[0] < 300 && action === "event-invite") {
+        const handle = clean(b.handle, 24).toLowerCase();
+        const title =
+          one("SELECT title FROM events WHERE id=?", b.id)?.title || "a gathering";
+        notifyApi.emit({
+          owner: handle,
+          kind: "event-invite",
+          actor: me,
+          targetType: "event",
+          target: String(b.id),
+          groupKey: "event-invite:" + b.id,
+          title: `@${me} invited you to ${title}`,
+          href: "event:" + b.id,
+          now,
+        });
+      }
+      if (result[0] < 300 && action === "event-update") {
+        const event = one("SELECT title FROM events WHERE id=?", b.id);
+        const guests = all(
+          "SELECT owner FROM event_rsvps WHERE event_id=? AND owner<>?",
+          b.id,
+          me,
+        );
+        for (const guest of guests)
+          notifyApi.emit({
+            owner: guest.owner,
+            kind: "event-update",
+            actor: me,
+            targetType: "event",
+            target: String(b.id),
+            groupKey: `event-update:${b.id}:${now}`,
+            title: `${event?.title || "A gathering"} has an update`,
+            href: "event:" + b.id,
+            now,
+          });
+      }
+      return send(res, ...result);
+    }
+    if (action === "moderation-act") {
+      if (!isStaff(roleOf(db, me))) return fail(403, "Moderator access required");
+      const result = moderationApi.decide(me, b, now);
+      if (result[0] === 200 && b.action === "review-submission" && result[1].status === "published") {
+        const actor = result[1].actor;
+        if (actor && one("SELECT 1 FROM members WHERE handle=?", actor)) {
+          reputationApi.record(actor, "place_published", String(b.id), now);
+          noteBadges(actor, now);
+          notifyApi.emit({
+            owner: actor,
+            kind: "submission",
+            targetType: "submission",
+            target: String(b.id),
+            groupKey: "submission:" + b.id,
+            title: "Your location submission was approved",
+            href: result[1].body?.placeId
+              ? "place:" + result[1].body.placeId
+              : "explore:",
+            now,
+          });
+        }
+      }
+      return send(res, result[0], result[1]);
+    }
+    if (action === "notification-prefs")
+      return ok({ prefs: notifyApi.savePrefs(me, b) });
+    if (action === "dismiss-notification") {
+      notifyApi.dismiss(me, b);
+      return ok();
+    }
+    if (action === "delete-account") {
+      if (typeof b.password !== "string" || b.password.length > 128)
+        return fail(400, "Confirm your passphrase");
+      const record = one(
+        "SELECT password_hash FROM members WHERE handle=?",
+        me,
+      );
+      if (!(await argon.verify(record?.password_hash ?? (await dummy), b.password)))
+        return fail(401, "Invalid username or passphrase");
+      accountApi.deleteAccount(me, now);
+      run("DELETE FROM sessions WHERE token=?", token);
+      setCookie("", 0);
+      return ok();
+    }
     if (action === "place-photo") {
       const result = await photoApi.create(b, me, now);
-      if (result[0] === 201)
+      if (result[0] === 201) {
         reputationApi.record(me, "photo", "place-" + result[1].id, now);
+        noteBadges(me, now);
+      }
       return send(res, ...result);
     }
     if (
@@ -468,15 +671,45 @@ export function social(store) {
       if (status === 201 && action === "post") {
         reputationApi.record(me, "post", String(data.id), now);
         if (b.photo) reputationApi.record(me, "photo", String(data.id), now);
+        noteBadges(me, now);
+        const placeName =
+          one("SELECT name FROM places WHERE place_id=?", b.place)?.name || "";
+        notifyApi.notifyMentions({
+          actor: me,
+          text: b.body,
+          postId: data.id,
+          placeName,
+          now,
+        });
       }
+      if (status === 201 && action === "reply") {
+        const post = one(
+          "SELECT p.id, p.place, v.name FROM posts p JOIN places v ON v.place_id=p.place WHERE p.id=?",
+          b.id,
+        );
+        notifyApi.notifyMentions({
+          actor: me,
+          text: b.body,
+          postId: b.id,
+          placeName: post?.name,
+          now,
+        });
+      }
+      if (status === 200 && action === "seen")
+        notifyApi.markStored(me, Math.min(b.through, now), b.id ?? null);
       return send(res, status, data);
     }
-    if (action === "checkin")
-      return send(res, ...(await checkinApi.create(b, me, now)));
+    if (action === "checkin") {
+      const result = await checkinApi.create(b, me, now);
+      if (result[0] < 300) noteBadges(me, now);
+      return send(res, ...result);
+    }
     if (action === "share-checkin")
       return send(res, ...checkinApi.share(b, me));
     if (action === "report-content") {
-      const type = ["post", "photo", "account"].includes(b.type) ? b.type : "";
+      const type = ["post", "photo", "account", "reply", "event"].includes(b.type)
+        ? b.type
+        : "";
       const target = typeof b.target === "string" ? b.target.slice(0, 80) : "";
       const category = [
         "spam",
@@ -488,9 +721,14 @@ export function social(store) {
         ? b.category
         : "other";
       if (!type || !target) return fail(400, "Choose what to report");
+      if (limited("reports:" + me, 20, now))
+        return fail(429, "Please wait before sending more reports");
       if (type === "photo") photoApi.report(target);
       run(
-        "INSERT OR REPLACE INTO content_flags VALUES(?,?,?,?,?,?)",
+        `INSERT INTO content_flags(owner,target_type,target,category,reason,created,status)
+         VALUES(?,?,?,?,?,?,'pending')
+         ON CONFLICT(owner,target_type,target) DO UPDATE SET
+           category=excluded.category, reason=excluded.reason, created=excluded.created, status='pending'`,
         me,
         type,
         target,
@@ -555,26 +793,54 @@ export function social(store) {
         h,
       );
     else if (blocked(me, h)) return fail(403, "Unavailable");
-    else if (action === "follow")
+    else if (action === "follow") {
+      const pending = !!profile(h).private;
       run(
         "INSERT OR IGNORE INTO edges VALUES(?,?,?)",
         me,
         h,
-        profile(h).private ? "pending" : "follow",
+        pending ? "pending" : "follow",
       );
-    else if (action === "unfollow")
+      notifyApi.emit({
+        owner: h,
+        kind: pending ? "follow-request" : "follow",
+        actor: me,
+        targetType: "account",
+        target: me,
+        groupKey: (pending ? "follow-request:" : "follow:") + me,
+        title: pending
+          ? `@${me} requested to follow you`
+          : `@${me} started following you`,
+        href: "profile:" + me,
+        now,
+      });
+    } else if (action === "unfollow")
       run("DELETE FROM edges WHERE owner=? AND target=?", me, h);
-    else if (action === "accept")
+    else if (action === "accept") {
       run(
         "UPDATE edges SET kind='follow' WHERE owner=? AND target=? AND kind='pending'",
         h,
         me,
       );
-    else if (action === "remove")
+      notifyApi.emit({
+        owner: h,
+        kind: "follow-approved",
+        actor: me,
+        targetType: "account",
+        target: me,
+        groupKey: "follow-approved:" + me,
+        title: `@${me} approved your follow request`,
+        href: "profile:" + me,
+        now,
+      });
+    } else if (action === "remove")
       run("DELETE FROM edges WHERE owner=? AND target=?", h, me);
     else if (action === "report" && clean(b.reason, 500))
       run(
-        "INSERT OR REPLACE INTO flags VALUES(?,?,?,?)",
+        `INSERT INTO flags(owner,target,reason,created,status,category)
+         VALUES(?,?,?,?,'pending','other')
+         ON CONFLICT(owner,target) DO UPDATE SET
+           reason=excluded.reason, created=excluded.created, status='pending'`,
         me,
         h,
         clean(b.reason, 500),

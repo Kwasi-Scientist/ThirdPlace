@@ -9,6 +9,7 @@ import { formatPlaceResponse, validateVerifyPayload } from "./contracts.js";
 import { seedDefaultPlaces } from "./seed_data.js";
 import { reputation } from "./reputation.js";
 import { migrate } from "./migrate.js";
+import { jobs } from "./jobs.js";
 import { createHash } from "node:crypto";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -74,6 +75,8 @@ export function createAppServer({
   seedOnEmpty = true,
   nowFn = () => new Date(),
   publicDir = DEFAULT_PUBLIC_DIR,
+  scheduleJobs = false,
+  dbPath = "",
 } = {}) {
   if (!store) {
     throw new Error("createAppServer requires a FreshnessStore instance");
@@ -109,9 +112,12 @@ export function createAppServer({
     "/collections.js",
     "/events.js",
     "/place.js",
+    "/notifications.js",
+    "/moderation.js",
   ]);
 
-  return http.createServer(async (req, res) => {
+  const jobApi = jobs(store, { dbPath });
+  const server = http.createServer(async (req, res) => {
     try {
       res.setHeader("Cache-Control", "no-store");
       res.setHeader("X-Content-Type-Options", "nosniff");
@@ -363,4 +369,14 @@ export function createAppServer({
       sendJson(res, 500, { error: "Internal server error" });
     }
   });
+  if (scheduleJobs) {
+    migrate(store.db);
+    jobApi.runSafe({ now: +nowFn(), scanDuplicates: false });
+    const timer = setInterval(() => {
+      jobApi.runSafe({ now: +nowFn(), scanDuplicates: false });
+    }, 15 * 60 * 1000);
+    timer.unref?.();
+    server.on("close", () => clearInterval(timer));
+  }
+  return server;
 }

@@ -28,7 +28,7 @@ export function placePhotos(db, store) {
     const posts = all(
       `SELECT p.id,p.owner,p.body,p.created,p.photo IS NOT NULL AS photo
        FROM posts p JOIN members m ON m.handle=p.owner
-       WHERE p.place=? AND p.photo IS NOT NULL AND m.private=0
+       WHERE p.place=? AND p.photo IS NOT NULL AND m.private=0 AND coalesce(p.hidden,0)=0
        ORDER BY p.id DESC LIMIT 12`,
       placeId,
     );

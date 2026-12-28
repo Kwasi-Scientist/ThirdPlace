@@ -4,6 +4,7 @@ export function reputation(db) {
   const one = (sql, ...args) => db.prepare(sql).get(...args);
   const all = (sql, ...args) => db.prepare(sql).all(...args);
   const run = (sql, ...args) => db.prepare(sql).run(...args);
+  let lastEarned = [];
 
   function scoreOf(owner) {
     return one("SELECT score FROM reputation_scores WHERE owner=?", owner)?.score ?? 0;
@@ -103,14 +104,18 @@ export function reputation(db) {
 
   function award(owner, now) {
     const s = stats(owner);
+    const earned = [];
     const grant = (badge, ok) => {
-      if (ok)
+      if (
+        ok &&
         run(
           "INSERT OR IGNORE INTO badges(owner,badge,earned_at) VALUES(?,?,?)",
           owner,
           badge,
           now,
-        );
+        ).changes
+      )
+        earned.push(badge);
     };
     grant("Neighborhood Explorer", s.places >= REPUTATION.badges["Neighborhood Explorer"].places);
     grant(
@@ -135,6 +140,8 @@ export function reputation(db) {
     );
     grant("ThirdPlace Regular", s.checkins >= REPUTATION.badges["ThirdPlace Regular"].checkins);
     grant("Early Adopter", true);
+    lastEarned = earned;
+    return earned;
   }
 
   function confirmVerify(owner, placeId, attributeKey, value, now) {
@@ -177,6 +184,11 @@ export function reputation(db) {
     award,
     confirmVerify,
     nudgeAgreement,
+    takeEarned() {
+      const earned = lastEarned;
+      lastEarned = [];
+      return earned;
+    },
     badges: (owner) =>
       all("SELECT badge, earned_at FROM badges WHERE owner=? ORDER BY earned_at", owner),
   };

@@ -1904,9 +1904,35 @@ dialog label {
   gap: 5px;
   color: var(--ink);
 }
-#network button.alert-row.new {
+#network button.alert-row.new,
+#network .alert-row.new {
   background: var(--moss-soft);
   border-left: 4px solid var(--moss);
+}
+#network .alert-row {
+  display: grid;
+  gap: 8px;
+  margin: 10px 0;
+  padding: 12px 16px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+}
+#network .alert-open {
+  display: grid;
+  text-align: left;
+  width: 100%;
+  background: transparent;
+  color: var(--ink);
+  border: 0;
+  padding: 0;
+  gap: 5px;
+}
+.moderation-grid,
+#network .socialcard .feed-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 @media (max-width: 420px) {
   #checks {

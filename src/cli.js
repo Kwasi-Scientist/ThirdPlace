@@ -8,6 +8,10 @@ import {
 import { createAppServer } from './server.js';
 import { FreshnessStore } from './store.js';
 import { syncRegion } from './sync.js';
+import { migrate } from './migrate.js';
+import { grantRole } from './moderation.js';
+import { jobs } from './jobs.js';
+import { community } from './community.js';
 
 function defaultServeDb() {
   if (existsSync('data/discovery-phase3.db')) return 'data/discovery-phase3.db';
@@ -174,7 +178,12 @@ function runServe(flags) {
     process.exit(1);
   }
   const store = new FreshnessStore(dbPath);
-  const server = createAppServer({ store, seedOnEmpty: false });
+  const server = createAppServer({
+    store,
+    seedOnEmpty: false,
+    scheduleJobs: flags.jobs !== '0',
+    dbPath,
+  });
 
   server.listen(port, '127.0.0.1', () => {
     console.log(
@@ -200,6 +209,45 @@ if (command === 'sync') {
   });
 } else if (command === 'serve') {
   runServe(flags);
+} else if (command === 'grant-role') {
+  const dbPath = flags.db ?? 'data/discovery-phase3.db';
+  if (resolve(dbPath) === resolve('data/discovery.db')) {
+    console.error('Refusing to change roles on data/discovery.db. Use the Phase 3 copy.');
+    process.exit(1);
+  }
+  const store = new FreshnessStore(dbPath);
+  try {
+    migrate(store.db);
+    const result = grantRole(store.db, flags.user, flags.role);
+    console.log(`Assigned ${result.role} to ${result.handle} on ${dbPath}`);
+    console.log(
+      'Roles are assigned only with this server-side command. Users cannot grant privileges to themselves.',
+    );
+  } catch (err) {
+    console.error(err.message);
+    process.exitCode = 1;
+  } finally {
+    store.close();
+  }
+} else if (command === 'jobs') {
+  const dbPath = flags.db ?? 'data/discovery-phase3.db';
+  if (resolve(dbPath) === resolve('data/discovery.db')) {
+    console.error('Refusing to run jobs on data/discovery.db. Use the Phase 3 copy.');
+    process.exit(1);
+  }
+  const store = new FreshnessStore(dbPath);
+  community(store);
+  migrate(store.db);
+  jobs(store, { dbPath })
+    .runAll({ live: !!flags.live })
+    .then((result) => {
+      console.log(JSON.stringify(result, null, 2));
+    })
+    .catch((err) => {
+      console.error(err.message);
+      process.exitCode = 1;
+    })
+    .finally(() => store.close());
 } else {
   runDemo();
 }

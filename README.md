@@ -48,8 +48,16 @@ Home now has For You, Following, and Nearby feeds. Nearby uses a coarse browser 
 
 Collections can be private, unlisted, or public, with collaborators, revocable share links, follows, saves, personal notes, and a map. Events have list and calendar discovery, RSVP, reminders, capacity, host updates, and private invitations. Gatherings can only be created at existing places. Location pages show photo galleries, community uploads, similar nearby places, and when details were last verified.
 
-Phase 3C will add the moderation dashboard, richer notifications, and scheduled freshness jobs.
+### Phase 3C
 
-Run `node src/moderate.js data/review.db` to list pending suggestions. Append a numeric submission ID and published, duplicate or rejected to decide. Publishing a closure or duplicate report hides the target listing. Corrections require manual review. Initial answers stay in the review record.
+Moderators and administrators use an in-app dashboard for reports, location submissions, duplicate and closure reviews, event hiding, content restoration, warnings, suspensions, and an audit log. Roles are assigned only on the server:
+
+```bash
+node src/cli.js grant-role --db data/discovery-phase3.db --user HANDLE --role moderator
+```
+
+Users cannot grant themselves staff privileges. Notifications now cover follows, mentions, invitations, event changes, badges, approved submissions, and saved-place warnings, with preferences, grouping, dismiss, and in-app polling. Email and browser push are architected but stay disabled until a provider is configured. Local freshness jobs expire reports, send event reminders, flag stale claims, queue duplicate and suspected-closure reviews, and refuse to mark businesses permanently closed from an incomplete snapshot. Live OSM and municipal refresh is available with `node src/cli.js jobs --db data/discovery-phase3.db --live`. Full five-region catalog rebuilds and Overture refreshes stay on the documented import pipeline. Accounts can export or delete personal data from Settings.
+
+Run `node src/moderate.js data/review.db` to list pending suggestions. Append a numeric submission ID and published, duplicate or rejected to decide. Publishing a closure or duplicate report hides the target listing. Corrections require manual review. Initial answers stay in the review record. Staff can also review the same queue from the moderation dashboard.
 
 Live reports expire after 45 minutes for seating, 90 for noise, 180 for connectivity and 720 for access. Anonymous cookies count browser identities, not verified people. Activity filters are estimates. Photos link to Wikimedia Commons credits and license terms. Foursquare data is sourced via Overture.

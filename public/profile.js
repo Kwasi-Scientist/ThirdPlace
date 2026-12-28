@@ -6,7 +6,7 @@ export function profilePage(p, { own, E, portrait, placeLink, control, member })
   const stats = p.stats || {};
   return `${
     p.cover
-      ? `<img class="profile-cover" alt="" src="/api/social/cover?user=${E(p.handle)}">`
+      ? `<img class="profile-cover" alt="" loading="lazy" src="/api/social/cover?user=${E(p.handle)}">`
       : `<div class="profile-cover placeholder-cover"></div>`
   }
   <section class="socialcard profile-hero">
@@ -19,7 +19,11 @@ export function profilePage(p, { own, E, portrait, placeLink, control, member })
     <p class="profile-counts">${stats.followers ?? 0} followers · ${stats.following ?? 0} following · ${stats.posts ?? 0} posts</p>
     ${
       own
-        ? `<div class="feed-actions"><button type="button" data-act="settings">Account settings</button><button type="button" data-act="visits">Visit history</button></div>`
+        ? `<div class="feed-actions"><button type="button" data-act="settings">Account settings</button><button type="button" data-act="visits">Visit history</button>${
+            p.role === "moderator" || p.role === "administrator"
+              ? `<button type="button" data-act="moderation">Moderation</button>`
+              : ""
+          }</div>${p.warning ? `<p class="trust-banner">${E(p.warning)}</p>` : ""}`
         : control(p.relation ? "unfollow" : "follow", p.relation === "pending" ? "Cancel request" : p.relation ? "Unfollow" : p.private ? "Request to follow" : "Follow", p.handle) +
           control("report", "Report", p.handle) +
           control("block", "Block", p.handle)
@@ -93,10 +97,25 @@ export function settingsPage(account, { E, portrait, member, control }) {
         .join("") || "No followers yet"
     }
     <h3>Blocked</h3>${group("block").map((x) => control("unblock", "Unblock @" + x.target, x.target)).join("") || "No blocked accounts"}</section>
+    <section class="socialcard"><h3>Notifications</h3>
+    <form id="notification-prefs">
+      ${["follows", "likes", "replies", "mentions", "collections", "events", "badges", "places", "grouping"]
+        .map(
+          (key) =>
+            `<label><input type="checkbox" name="${key}" ${account.prefs?.[key] !== false ? "checked" : ""}> ${key === "grouping" ? "Group similar alerts" : "Notify me about " + key}</label>`,
+        )
+        .join("")}
+      <button>Save notification preferences</button>
+    </form>
+    <p class="muted">In-app notifications stay on. Email and push are prepared but not connected to a paid service.</p></section>
     <section class="socialcard"><h3>Account security</h3><details><summary>Change passphrase and revoke other sessions</summary>
     <form id="password"><label>Current passphrase<input required type="password" name="current" autocomplete="current-password"></label>
     <label>New passphrase<input required minlength="15" maxlength="128" type="password" name="password" autocomplete="new-password"></label>
-    <button>Change passphrase</button></form></details>${control("logout", "Sign out")}</section>`;
+    <button>Change passphrase</button></form></details>
+    <p><button type="button" id="export-account">Download my data</button></p>
+    <form id="delete-account"><label>Delete this account and personal data<input required type="password" name="password" autocomplete="current-password" placeholder="Confirm passphrase"></label>
+    <button>Delete account</button></form>
+    ${control("logout", "Sign out")}</section>`;
 }
 
 export function visitsPage(data, { E, relativeDate, placeLink }) {
@@ -116,7 +135,7 @@ export function visitsPage(data, { E, relativeDate, placeLink }) {
         <h2>${placeLink(item.place, item.name)}</h2>
         <p>${item.visits} visit${item.visits === 1 ? "" : "s"}${item.rating ? " · Your rating " + item.rating : ""}</p>
         ${item.note ? `<p>${E(item.note)}</p>` : ""}
-        ${item.photo ? `<img class="place-photo" alt="" src="/api/social/checkin-photo?id=${item.id}">` : ""}
+        ${item.photo ? `<img class="place-photo" alt="" loading="lazy" src="/api/social/checkin-photo?id=${item.id}">` : ""}
         <button type="button" data-share-visit="${item.id}">Share this visit as a post</button></article>`,
       )
       .join("")}`;

@@ -99,6 +99,7 @@ export function eventPage(event, { E, placeLink, member }) {
       <button data-rsvp="${event.id}" data-status="none">Clear RSVP</button>
       <button data-rsvp="${event.id}" data-status="${event.mine?.status || "interested"}" data-remind="1">Remind me</button>
       <button data-share-event="${event.id}">Share</button>
+      <button data-report-event="${event.id}">Report event</button>
     </div>
     ${
       event.updates?.length

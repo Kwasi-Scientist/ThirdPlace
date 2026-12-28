@@ -21,7 +21,7 @@ export function posts(db) {
   // Access is evaluated on every read, including direct requests for photos.
   const base = ` FROM posts p JOIN places v ON v.place_id=p.place JOIN members m ON p.owner=m.handle
  LEFT JOIN edges f ON f.owner=? AND f.target=p.owner
- WHERE v.status IN ('active','unverified') AND (p.owner=? OR m.private=0 OR f.kind='follow')
+ WHERE v.status IN ('active','unverified') AND coalesce(p.hidden,0)=0 AND (p.owner=? OR m.private=0 OR f.kind='follow')
  AND coalesce(f.kind,'')<>'block' AND NOT EXISTS(SELECT 1 FROM edges WHERE owner=p.owner AND target=? AND kind='block')`;
   const visibleActor = `NOT EXISTS(SELECT 1 FROM edges WHERE kind='block' AND ((owner=? AND target=i.actor) OR (target=? AND owner=i.actor)))`;
   const fields =
@@ -35,7 +35,7 @@ export function posts(db) {
       me,
     );
     const replies = all(
-      `SELECT id,actor,body,created FROM replies i WHERE post=? AND ${visibleActor} ORDER BY id`,
+      `SELECT id,actor,body,created FROM replies i WHERE post=? AND coalesce(i.hidden,0)=0 AND ${visibleActor} ORDER BY id`,
       p.id,
       me,
       me,
@@ -58,7 +58,8 @@ export function posts(db) {
             i,
           ) => `SELECT p.id,p.place,v.name,i.actor,i.created AS created,i.seen,'${i ? "reply" : "like"}' AS kind
     FROM posts p JOIN ${table} i ON i.post=p.id JOIN places v ON v.place_id=p.place
-    WHERE p.owner=? AND i.actor<>? AND v.status IN ('active','unverified') AND ${visibleActor}
+    WHERE p.owner=? AND i.actor<>? AND coalesce(p.hidden,0)=0 AND coalesce(i.dismissed,0)=0
+    AND v.status IN ('active','unverified') AND ${visibleActor}
     AND (EXISTS(SELECT 1 FROM members WHERE handle=p.owner AND private=0) OR EXISTS(SELECT 1 FROM edges WHERE owner=i.actor AND target=p.owner AND kind='follow'))`,
         )
         .join(" UNION ALL ");

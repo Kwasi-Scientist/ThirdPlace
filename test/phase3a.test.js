@@ -57,8 +57,9 @@ test("migrations are versioned and additive", () => {
   assert.ok(columns.includes("role"));
   assert.ok(columns.includes("visibility"));
   migrate(store.db);
-  assert.equal(appliedMigrations(store.db).length, 2);
+  assert.equal(appliedMigrations(store.db).length, 3);
   assert.equal(appliedMigrations(store.db)[1].name, "phase3b_community");
+  assert.equal(appliedMigrations(store.db)[2].name, "phase3c_trust");
   store.close();
 });
 

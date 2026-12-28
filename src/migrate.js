@@ -182,6 +182,111 @@ const MIGRATIONS = [
       }
     },
   },
+  {
+    id: 3,
+    name: "phase3c_trust",
+    apply(db) {
+      const columns = (table) =>
+        db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+      const add = (table, column, spec) => {
+        if (columns(table).length && !columns(table).includes(column))
+          db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${spec}`);
+      };
+      add("posts", "hidden", "INTEGER NOT NULL DEFAULT 0");
+      add("replies", "hidden", "INTEGER NOT NULL DEFAULT 0");
+      add("replies", "dismissed", "INTEGER NOT NULL DEFAULT 0");
+      add("reactions", "dismissed", "INTEGER NOT NULL DEFAULT 0");
+      add("events", "hidden", "INTEGER NOT NULL DEFAULT 0");
+      add("content_flags", "status", "TEXT NOT NULL DEFAULT 'pending'");
+      add("flags", "status", "TEXT NOT NULL DEFAULT 'pending'");
+      add("flags", "category", "TEXT NOT NULL DEFAULT 'other'");
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS notifications(
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          owner TEXT NOT NULL REFERENCES members(handle),
+          kind TEXT NOT NULL,
+          actor TEXT NOT NULL DEFAULT '',
+          target_type TEXT NOT NULL DEFAULT '',
+          target TEXT NOT NULL DEFAULT '',
+          group_key TEXT NOT NULL,
+          title TEXT NOT NULL DEFAULT '',
+          href TEXT NOT NULL DEFAULT '',
+          created INTEGER NOT NULL,
+          seen INTEGER NOT NULL DEFAULT 0,
+          dismissed INTEGER NOT NULL DEFAULT 0,
+          UNIQUE(owner, kind, group_key)
+        );
+        CREATE INDEX IF NOT EXISTS notifications_owner_time
+          ON notifications(owner, dismissed, created DESC);
+        CREATE INDEX IF NOT EXISTS notifications_unread
+          ON notifications(owner, seen, dismissed);
+        CREATE TABLE IF NOT EXISTS notification_prefs(
+          owner TEXT PRIMARY KEY REFERENCES members(handle),
+          prefs TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS moderation_log(
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          actor TEXT NOT NULL,
+          action TEXT NOT NULL,
+          target_type TEXT NOT NULL,
+          target TEXT NOT NULL,
+          detail TEXT NOT NULL DEFAULT '',
+          created INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS moderation_log_time
+          ON moderation_log(created DESC);
+        CREATE TABLE IF NOT EXISTS account_actions(
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          handle TEXT NOT NULL,
+          actor TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          reason TEXT NOT NULL DEFAULT '',
+          created INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS account_actions_handle
+          ON account_actions(handle, created DESC);
+        CREATE TABLE IF NOT EXISTS place_reviews(
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          kind TEXT NOT NULL,
+          place_a TEXT NOT NULL,
+          place_b TEXT NOT NULL DEFAULT '',
+          detail TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'pending',
+          created INTEGER NOT NULL,
+          UNIQUE(kind, place_a, place_b)
+        );
+        CREATE TABLE IF NOT EXISTS job_runs(
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          job TEXT NOT NULL,
+          status TEXT NOT NULL,
+          attempt INTEGER NOT NULL DEFAULT 1,
+          summary TEXT NOT NULL DEFAULT '{}',
+          error TEXT NOT NULL DEFAULT '',
+          started INTEGER NOT NULL,
+          finished INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS job_runs_job_time ON job_runs(job, started DESC);
+        CREATE TABLE IF NOT EXISTS import_runs(
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          source TEXT NOT NULL,
+          region TEXT NOT NULL DEFAULT '',
+          complete INTEGER NOT NULL DEFAULT 0,
+          fetched INTEGER NOT NULL DEFAULT 0,
+          attribution TEXT NOT NULL DEFAULT '',
+          summary TEXT NOT NULL DEFAULT '{}',
+          created INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS import_runs_source_time
+          ON import_runs(source, created DESC);
+        CREATE INDEX IF NOT EXISTS content_flags_status
+          ON content_flags(status, created DESC);
+      `);
+      if (columns("events").length)
+        db.exec("CREATE INDEX IF NOT EXISTS events_starts ON events(starts)");
+      if (columns("saves").length)
+        db.exec("CREATE INDEX IF NOT EXISTS saves_place ON saves(place)");
+    },
+  },
 ];
 
 export function migrate(db) {

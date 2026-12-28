@@ -49,7 +49,8 @@ test("phase 3B migration is additive", () => {
     "CREATE TABLE posts(id INTEGER PRIMARY KEY, owner TEXT, place TEXT, body TEXT, created INTEGER, photo BLOB)",
   );
   const applied = appliedMigrations(store.db);
-  assert.equal(applied.at(-1).name, "phase3b_community");
+  assert.equal(applied.at(-1).name, "phase3c_trust");
+  assert.equal(applied[1].name, "phase3b_community");
   store.close();
 });
 

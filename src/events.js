@@ -34,8 +34,23 @@ export function events(db) {
     );
   }
 
+  const blocked = (a, b) =>
+    !!(
+      a &&
+      b &&
+      one(
+        "SELECT 1 FROM edges WHERE kind='block' AND ((owner=? AND target=?) OR (owner=? AND target=?))",
+        a,
+        b,
+        b,
+        a,
+      )
+    );
+
   function canSee(row, me) {
     if (!row) return false;
+    if (row.hidden && me !== row.owner) return false;
+    if (me && blocked(me, row.owner)) return false;
     if (!row.invite_only) return true;
     return me === row.owner || invited(row.id, me);
   }
@@ -195,6 +210,7 @@ export function events(db) {
       const handle = clean(body.handle, 24).toLowerCase();
       if (!one("SELECT 1 FROM members WHERE handle=?", handle))
         return [400, { error: "Choose a member" }];
+      if (blocked(me, handle)) return [403, { error: "Unavailable" }];
       run(
         "INSERT OR IGNORE INTO event_invites(event_id,handle) VALUES(?,?)",
         id,

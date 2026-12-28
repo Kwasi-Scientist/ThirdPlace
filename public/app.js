@@ -19,6 +19,8 @@ import {
 } from "./collections.js";
 import { eventsHome, eventPage } from "./events.js";
 import { placeGallery } from "./place.js";
+import { inboxPage, openNotice } from "./notifications.js";
+import { moderationPage } from "./moderation.js";
 const state = {
   vibe: "any",
   region: "",
@@ -652,6 +654,7 @@ function switchTab(tab, h = "") {
     "collection",
     "events",
     "event",
+    "moderation",
   ].includes(tab);
   $("network").classList.toggle("hidden", !social);
   $("regions").classList.toggle("hidden", social);
@@ -1516,8 +1519,12 @@ function placeLink(id, name) {
 function person(p, own = false) {
   return profilePage(p, { own, E, portrait, placeLink, control, member });
 }
-function settings() {
-  return settingsPage(account, { E, portrait, member, control });
+async function settings() {
+  const prefData = await api("notification-prefs");
+  return settingsPage(
+    { ...account, prefs: prefData.prefs },
+    { E, portrait, member, control },
+  );
 }
 let feedMode = "foryou";
 let feedBefore = "";
@@ -1588,11 +1595,13 @@ async function network(tab, h = "") {
       });
     } else if (!account) html = auth();
     else if (tab === "notifications") html = await inbox();
+    else if (tab === "moderation")
+      html = moderationPage(await api("moderation"), { E });
     else if (tab === "thread")
       html =
         control("notifications", "← Notifications") +
         wall("id=" + encodeURIComponent(h));
-    else if (tab === "settings") html = settings();
+    else if (tab === "settings") html = await settings();
     else if (tab === "visits") {
       const visits = await api("visits");
       html = visitsPage(visits, { E, relativeDate, placeLink });
@@ -1705,7 +1714,7 @@ function postCard(p, atPlace = false) {
      (
        r,
      ) => `<div class="reply">${user(r.actor)}<small>${E(relativeDate(r.created))}</small>
- <p class="post-body">${E(r.body)}</p>${r.actor === account.user.handle ? `<button data-interact="delete-reply" data-reply="${r.id}">Delete reply</button>` : ""}</div>`,
+ <p class="post-body">${E(r.body)}</p>${r.actor === account.user.handle ? `<button data-interact="delete-reply" data-reply="${r.id}">Delete reply</button>` : `<button data-report-reply="${r.id}">Report reply</button>`}</div>`,
    )
    .join("")}</div>
  <form class="reply-form hidden"><textarea name="body" required maxlength="600" aria-label="Your reply" placeholder="Write a reply…"></textarea><small>Visible to everyone who can see this post.</small><button class="publish">Send reply</button></form>
@@ -1757,20 +1766,9 @@ async function checkAlerts() {
   }
 }
 async function inbox() {
-  const { items, unread } = await api("notifications");
-  badge(unread);
-  return `<p class="eyebrow">Activity</p><h1>Notifications</h1>
- ${unread ? `<button data-seen="${Math.max(...items.map((x) => x.created))}">Mark all as read</button>` : ""}
- ${
-   items
-     .map(
-       (
-         n,
-       ) => `<button class="alert-row ${n.seen ? "" : "new"}" data-thread="${n.id}" data-through="${n.created}">
- <span>@${E(n.actor)} ${n.kind === "like" ? "liked" : "replied to"} your post at <b>${E(n.name)}</b></span><small>${n.seen ? "" : "New · "}${E(relativeDate(n.created))}</small></button>`,
-     )
-     .join("") || "<p>Likes and replies to your posts will appear here.</p>"
- }`;
+  const data = await api("notifications");
+  badge(data.unread);
+  return inboxPage(data, { E, relativeDate });
 }
 function imageData(file) {
   return new Promise((resolve, reject) => {
@@ -1995,7 +1993,7 @@ function socialUI() {
   });
   document.addEventListener("click", async (e) => {
     const communityBtn = e.target.closest(
-      "[data-open-collections],[data-open-events],[data-collection],[data-collection-respond],[data-collection-follow],[data-collection-save],[data-copy-share],[data-revoke-share],[data-collection-remove],[data-event],[data-rsvp],[data-share-event],[data-report-photo],[data-add-to-collection]",
+      "[data-open-collections],[data-open-events],[data-collection],[data-collection-respond],[data-collection-follow],[data-collection-save],[data-copy-share],[data-revoke-share],[data-collection-remove],[data-event],[data-rsvp],[data-share-event],[data-report-photo],[data-report-event],[data-report-reply],[data-add-to-collection],[data-mod],[data-notice],[data-dismiss-notice]",
     );
     if (communityBtn) {
       try {
@@ -2076,6 +2074,64 @@ function socialUI() {
           });
           showToast("Photo reported");
           return;
+        }
+        if (communityBtn.dataset.reportReply || communityBtn.dataset.reportEvent) {
+          const reason = prompt("Why should we review this?");
+          if (!reason) return;
+          await api("report-content", {
+            type: communityBtn.dataset.reportReply ? "reply" : "event",
+            target: communityBtn.dataset.reportReply || communityBtn.dataset.reportEvent,
+            category: "other",
+            reason,
+          });
+          showToast("Report sent for review");
+          return;
+        }
+        if (communityBtn.dataset.mod) {
+          const d = communityBtn.dataset;
+          await api("moderation-act", {
+            action: d.mod,
+            id: d.id ? Number(d.id) : undefined,
+            handle: d.handle,
+            status: d.status,
+            type: d.type,
+            target: d.target,
+            owner: d.owner,
+          });
+          showToast("Moderation updated");
+          return switchTab("moderation");
+        }
+        if (communityBtn.dataset.dismissNotice !== undefined) {
+          const d = communityBtn.dataset;
+          await api("dismiss-notification", {
+            source: d.source,
+            storedId: d.stored ? Number(d.stored) : undefined,
+            id: d.id ? Number(d.id) : undefined,
+            kind: d.kind,
+            actor: d.actor,
+            created: Number(d.created),
+          });
+          return switchTab("notifications");
+        }
+        if (communityBtn.dataset.notice !== undefined) {
+          const d = communityBtn.dataset;
+          if (d.thread)
+            await api("seen", {
+              owner: account.user.handle,
+              id: Number(d.thread),
+              through: Number(d.through),
+            });
+          else
+            await api("seen", {
+              owner: account.user.handle,
+              through: Number(d.through),
+            });
+          const next = openNotice(d.notice, d.thread);
+          if (next.tab === "explore" && next.h) {
+            switchTab("explore");
+            return selectPlace(next.h);
+          }
+          return switchTab(next.tab, next.h);
         }
         if (communityBtn.dataset.addToCollection) {
           const data = await api("collections");
@@ -2252,6 +2308,30 @@ function socialUI() {
       if (form.id === "avatar") await api("avatar", b.photo);
       if (form.id === "cover") await api("cover", b.photo);
       if (form.id === "password") await api("password", b);
+      if (form.id === "notification-prefs") {
+        const prefs = {};
+        for (const key of [
+          "follows",
+          "likes",
+          "replies",
+          "mentions",
+          "collections",
+          "events",
+          "badges",
+          "places",
+          "grouping",
+        ])
+          prefs[key] = !!form.elements[key].checked;
+        await api("notification-prefs", prefs);
+        showToast("Notification preferences saved");
+        return switchTab("settings");
+      }
+      if (form.id === "delete-account") {
+        if (!confirm("Delete this account and personal data?")) return;
+        await api("delete-account", { password: b.password });
+        location.replace("/");
+        return;
+      }
       if (form.id === "collection-create") {
         const created = await api("collection-create", b);
         showToast("Collection created");
@@ -2316,6 +2396,24 @@ function socialUI() {
     }
   };
   $("network").onclick = async (e) => {
+    if (e.target.closest("#export-account")) {
+      try {
+        const data = await api("export");
+        const blob = new Blob([JSON.stringify(data, null, 2)], {
+          type: "application/json",
+        });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "thirdplace-export.json";
+        a.click();
+        URL.revokeObjectURL(url);
+        showToast("Export downloaded");
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return;
+    }
     const b = e.target.closest("[data-act]");
     if (!b) return;
     const { act, user: h } = b.dataset;
@@ -2334,7 +2432,8 @@ function socialUI() {
         act === "explore" ||
         act === "notifications" ||
         act === "settings" ||
-        act === "visits"
+        act === "visits" ||
+        act === "moderation"
       )
         return switchTab(act);
       if (act === "place") {

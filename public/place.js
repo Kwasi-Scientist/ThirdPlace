@@ -32,7 +32,7 @@ export function placeGallery(page, place, { E, categoryLabel }) {
     ? `<div class="place-gallery" tabindex="0">${slides
         .map(
           (slide) => `<figure>
-            <img src="${E(slide.src)}" alt="${E(slide.caption)}">
+            <img src="${E(slide.src)}" alt="${E(slide.caption)}" loading="lazy">
             <figcaption>${E(slide.caption)}${slide.report ? ` <button data-report-photo="${slide.report}">Report photo</button>` : ""}</figcaption>
           </figure>`,
         )
