@@ -564,6 +564,13 @@ button {
 .marker-suspected_closed {
   background: var(--red);
 }
+[data-theme="dark"] .leaflet-tooltip.place-tooltip {
+  background: var(--paper);
+  box-shadow: 0 0 0 1px var(--line), var(--shadow);
+}
+[data-theme="dark"] .place-tooltip.leaflet-tooltip-top::before {
+  border-top-color: var(--paper);
+}
 .leaflet-tooltip.place-tooltip {
   border: 0;
   border-radius: 10px;
@@ -1408,4 +1415,83 @@ dialog label {
   .socialcard {
     padding: 16px;
   }
+}
+
+.header-actions, #vibes {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.header-actions { justify-self: end; }
+#theme, #vibes button {
+  cursor: pointer;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  border-radius: 24px;
+}
+#theme {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  color: var(--moss);
+}
+#theme:hover, #vibes button:hover { background: var(--moss-soft); }
+#vibes { padding-top: 10px; flex-wrap: wrap; }
+#vibes button { padding: 7px 10px; font-size: 12px; }
+#vibes button[aria-pressed="true"] {
+  background: var(--moss-soft);
+  color: var(--moss-dark);
+  border-color: var(--moss);
+  font-weight: 700;
+}
+#theme[aria-pressed="false"] .sun, #theme[aria-pressed="true"] .moon { display: none; }
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --canvas: #101915;
+  --paper: #19251f;
+  --ink: #eff5ee;
+  --muted: #b0bfb6;
+  --line: #394d41;
+  --moss: #9cdcb1;
+  --moss-dark: #c6efd1;
+  --moss-soft: #284637;
+  --sand: #594831;
+  --amber: #f6bb78;
+  --amber-soft: #483628;
+  --red: #ffaaa0;
+  --red-soft: #512c2a;
+  --shadow: 0 18px 60px #0006;
+  --surface: #233129;
+}
+[data-theme="dark"] :is(.topbar,.detail-panel,.map-action,.map-key,.detail-close,.trust-banner,.map-unavailable,.leaflet-bar a) {
+  background: var(--paper);
+  border-color: var(--line);
+}
+[data-theme="dark"] :is(.view-tabs,.search-wrap,.select-wrap select,.near-me-btn,.toggle-chip span,.tools > *,.extras button,dialog button,dialog input,dialog select,#area,.amenity,.attr-chip,.place-card:hover,.place-card.hovered,.region-btn:hover,.region-btn.active,.tap-btn:hover) {
+  background: var(--surface);
+  color: var(--ink);
+}
+[data-theme="dark"] #network :is(input:not([type="checkbox"]),textarea),
+[data-theme="dark"] .extras textarea {
+  background: var(--canvas);
+  color: var(--ink);
+  border-color: var(--line);
+}
+[data-theme="dark"] :is(.toggle-chip input:checked + span,.place-card.selected,.near-me-btn.active,.detail-hero) {
+  background: var(--moss-soft);
+  color: var(--ink);
+}
+[data-theme="dark"] :is(.tab-btn.active,.skip-link,.toast,.queue-jump,.brand-mark,.verify-box,#mobile,.tools #add,dialog button:first-of-type,#network button.primary) {
+  background: #346247;
+  color: white;
+}
+[data-theme="dark"] :is(.marker-fresh,.marker-aging,.marker-stale,.marker-suspected_closed) { color: var(--canvas); }
+[data-theme="dark"] a:not(.brand) { color: var(--moss); }
+[data-theme="dark"] :focus-visible { outline-color: var(--moss); }
+[data-theme="dark"] .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(1.25) saturate(.55); }
+[data-theme="dark"] :is(.map-stage,.leaflet-container,.leaflet-control-attribution,.skeleton) {
+  background: var(--canvas);
+  color: var(--muted);
 }

@@ -6,7 +6,7 @@
     <meta name="theme-color" content="#f7f5ef" />
     <meta
       name="description"
-      content="Find work-friendly cafes, libraries, parks, and community spaces with freshness you can trust."
+      content="Find a place to unwind, catch up with friends, study or work, with updates from people nearby."
     />
     <title>ThirdPlace — Find your place to stay awhile</title>
 
@@ -37,9 +37,17 @@
         <button class="tab-btn" data-tab="saved">Saved</button>
         <button class="tab-btn" data-tab="profile">Profile</button>
       </nav>
+      <div class="header-actions">
       <button id="checks">
         Community checks <span id="queue-badge" class="badge">0</span>
       </button>
+      <button id="theme" aria-label="Dark mode" aria-pressed="false">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+          <path class="moon" d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/>
+          <g class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></g>
+        </svg>
+      </button>
+      </div>
     </header>
     <main id="network" class="hidden"></main>
     <div id="regions">
@@ -60,8 +68,7 @@
           <p class="eyebrow">Places worth staying</p>
           <h1>Find your next<br /><em>favorite corner.</em></h1>
           <p>
-            Work-friendly cafes, quiet libraries, and welcoming public
-            spaces—with details checked by the people who use them.
+            Unwind on your own, catch up with friends or settle in to work.
           </p>
         </div>
         <div id="filter-bar" class="filter-bar">
@@ -105,6 +112,12 @@
               >Near me
             </button>
           </div>
+          <div id="vibes" class="hidden" role="group" aria-label="Hangout preferences">
+            <button data-vibe="any" aria-pressed="true">Any vibe</button>
+            <button data-vibe="quiet" aria-pressed="false">Quiet time</button>
+            <button data-vibe="chat" aria-pressed="false">Catch up</button>
+            <button data-vibe="outdoors" aria-pressed="false">Outdoors</button>
+          </div>
           <div class="quick-filters" aria-label="Amenities">
             <label class="toggle-chip"
               ><input type="checkbox" id="filter-wifi" /><span
@@ -139,6 +152,7 @@
           </select>
           <select id="purpose" aria-label="Purpose">
             <option value="">Any activity</option>
+            <option value="hangout">Hang out &amp; chill</option>
             <option>Deep work</option>
             <option>Study</option>
             <option>Take a call</option>
