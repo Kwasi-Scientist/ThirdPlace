@@ -1,3 +1,4 @@
+import { discovery } from "./atmosphere.js";
 import argon from "argon2";
 import sharp from "sharp";
 import { randomBytes, createHash } from "node:crypto";
@@ -13,6 +14,7 @@ const dummy = hash(randomBytes(32));
 const clean = (x, n) => (typeof x === "string" ? x.trim().slice(0, n) : "");
 export function social(store) {
   const db = store.db;
+  const info = discovery(db);
   db.exec(`
  CREATE TABLE IF NOT EXISTS members(handle TEXT PRIMARY KEY, password_hash TEXT NOT NULL, name TEXT,bio TEXT DEFAULT '',city TEXT DEFAULT '',private INTEGER DEFAULT 1,avatar BLOB);
  CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, owner TEXT,expires INTEGER);
@@ -79,12 +81,18 @@ export function social(store) {
       const h = clean(url.searchParams.get("user"), 24);
       if (action === "me") {
         if (!me) return ok({ user: null });
-        const entries = all("SELECT * FROM saves WHERE owner=?", me).map(
-          (r) => [
-            r.place,
-            { lists: JSON.parse(r.lists), note: r.note, shared: !!r.shared },
-          ],
-        );
+        const entries = all(
+          "SELECT s.*,p.category FROM saves s LEFT JOIN places p ON p.place_id=s.place WHERE s.owner=?",
+          me,
+        ).map((r) => [
+          r.place,
+          {
+            category: r.category,
+            lists: JSON.parse(r.lists),
+            note: r.note,
+            shared: !!r.shared,
+          },
+        ]);
         const links = all("SELECT target,kind FROM edges WHERE owner=?", me);
         const followers = all(
           "SELECT owner,kind FROM edges WHERE target=? AND kind IN ('follow','pending')",
@@ -92,12 +100,24 @@ export function social(store) {
         );
         return ok({
           user: profile(me),
+          preferred: JSON.parse(
+            one("SELECT tags FROM preferences WHERE owner=?", me)?.tags ?? "[]",
+          ),
+          myEvents: all(
+            "SELECT id FROM events WHERE owner=? AND starts>?",
+            me,
+            now,
+          ).map((r) => r.id),
           library: Object.fromEntries(entries),
           links,
           followers,
         });
       }
       if (!me) return fail(401, "Sign in first");
+      if (action === "rating") {
+        const r = info.mine.get(url.searchParams.get("place") ?? "", me);
+        return ok({ vote: r ? { ...r, tags: JSON.parse(r.tags) } : null });
+      }
       if (action === "people") {
         const users = all(
           "SELECT handle FROM members WHERE handle<>? AND instr(handle,?)>0 ORDER BY handle LIMIT 40",
@@ -243,6 +263,8 @@ export function social(store) {
       return ok();
     }
     if (!me) return fail(401, "Sign in first");
+    if (["rate", "event", "cancel-event", "preferences"].includes(action))
+      return send(res, ...info.submit(action, b, me, now));
     if (action === "logout") {
       run("DELETE FROM sessions WHERE token=?", token);
       setCookie("", 0);

@@ -15,7 +15,7 @@ export const VERIFIABLE_ATTRIBUTES = Object.freeze([
 ]);
 
 export const ALLOWED_CATEGORIES = Object.freeze([
-  'cafe',
+  'cafe', 'bookstore', 'tea_house', 'lounge', 'museum', 'waterfront', 'food_hall', 'botanical_garden',
   'library',
   'park',
   'public_plaza',

@@ -1,3 +1,4 @@
+import { discovery } from "./atmosphere.js";
 import Hours from "opening_hours";
 import { regionAt, same } from "./enrich.js";
 import { ALLOWED_CATEGORIES } from "./contracts.js";
@@ -31,6 +32,7 @@ export const options = {
 const minutes = { crowd: 45, noise: 90, internet: 180, access: 720 };
 export function community(store) {
   const db = store.db;
+  const info = discovery(db);
   db.exec(`CREATE TABLE IF NOT EXISTS observations(place TEXT,actor TEXT,kind TEXT,value TEXT,at INTEGER,expires INTEGER,PRIMARY KEY(place,actor,kind));
  CREATE TABLE IF NOT EXISTS submissions(id INTEGER PRIMARY KEY,body TEXT,status TEXT DEFAULT 'pending',at INTEGER, actor TEXT);`);
   const profile = db.prepare("SELECT data FROM profiles WHERE place_id=?");
@@ -47,7 +49,7 @@ export function community(store) {
         p.attributes.temp_closure.freshnessState !== "stale")
     )
       p.open = "Reported closed";
-    return p;
+    return info.decorate(p, now);
   }
   function submit(b, actor, now) {
     const error = (error, status = 400) => [status, { error }];

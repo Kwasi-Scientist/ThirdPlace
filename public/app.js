@@ -1,3 +1,14 @@
+import {
+  vibes,
+  metrics,
+  activities,
+  groups,
+  extraTypes,
+  gatherings,
+  traits,
+  matches,
+  preferenceScore,
+} from "./discovery.js";
 const state = {
   vibe: "any",
   region: "",
@@ -15,6 +26,7 @@ const state = {
   loading: false,
 };
 const categoryMeta = {
+  ...extraTypes,
   bookstore: ["▤", "Bookstore"],
   cafe: ["☕", "Cafe"],
   library: ["▥", "Library"],
@@ -145,7 +157,7 @@ function buildQuery() {
   if (state.region) params.set("region", state.region);
   const category = document.getElementById("filter-category").value;
   if (category) params.set("category", category);
-  if ($("purpose").value !== "hangout") {
+  if (!$("filter-wifi").disabled) {
     if ($("filter-wifi").checked) params.set("wifi", "true");
     if ($("filter-outlets").checked) params.set("outlets", "available");
     if ($("filter-laptop").checked) params.set("laptopPolicy", "friendly");
@@ -158,6 +170,13 @@ function buildQuery() {
   return params.toString();
 }
 function filteredPlaces() {
+  const filter = filters();
+  state.favorites = new Set(
+    Object.values(library)
+      .filter((item) => item.lists.includes("Favorites"))
+      .map((item) => item.category),
+  );
+  state.preferred = preferred();
   const list = $("collection").value;
   let results = state.places
     .filter(
@@ -167,6 +186,7 @@ function filteredPlaces() {
           ? recent.includes(p.placeId)
           : library[p.placeId]?.lists.includes(list.slice(5))),
     )
+    .filter((p) => matches(p, filter))
     .map((p) => [p, score(p)])
     .filter((x) => x[1] !== -Infinity)
     .sort((a, b) => b[1] - a[1])
@@ -189,12 +209,20 @@ function updateFilterStatus() {
     "filter-laptop",
     "filter-hide-stale",
   ];
+  const extra = discoveryIds.filter((id) =>
+    id === "no-spend" ? $(id).checked : $(id).value,
+  ).length;
+  $("discovery-count").textContent = extra ? " · " + extra + " active" : "";
   const count =
+    extra +
     Number(Boolean($("purpose").value)) +
     Number(Boolean($("collection").value)) +
     controls.filter((id) => {
       const el = document.getElementById(id);
-      return !el.disabled && (el.type === "checkbox" ? el.checked : Boolean(el.value));
+      return (
+        !el.disabled &&
+        (el.type === "checkbox" ? el.checked : Boolean(el.value))
+      );
     }).length +
     (state.search ? 1 : 0);
   document.getElementById("active-filter-label").textContent = count
@@ -443,6 +471,14 @@ function renderPlaces() {
   updateFilterStatus();
   const container = document.getElementById("places-list");
   if (!places.length) {
+    if ($("events").value) {
+      container.innerHTML = '<div class="empty-state"><strong>No upcoming events match.</strong>Try a wider area or open a place to add an event.<br><button class="text-btn" id="browse-venues">Show places without an event filter</button></div>';
+      $("browse-venues").onclick = () => {
+        $("events").value = "";
+        $("events").onchange();
+      };
+      return;
+    }
     container.innerHTML =
       '<div class="empty-state"><strong>No corners found.</strong>Try removing a filter or searching another area.</div>';
     return;
@@ -456,18 +492,25 @@ function renderPlaces() {
         place.placeId === state.selectedPlaceId ? " selected" : "";
       const kind = freshnessClass(place);
       const distance = distanceLabel(place);
-      const hang = $("purpose").value === "hangout" && hangout(place, state.vibe);
+      const hang =
+        $("purpose").value === "hangout" && hangout(place, state.vibe);
       const amenityKeys = ["wifi", "outlets", "laptop_policy", "noise_level"];
-      const chips = hang ? hang.labels.slice(0, 3).map(label =>
-        `<span class="attr-chip">${escapeHtml(label)}</span>`).join("") : amenityKeys
-        .filter((key) => claim(place, key))
-        .slice(0, 3)
-        .map(
-          (key) =>
-            `<span class="attr-chip"><strong>${escapeHtml(key === "laptop_policy" ? "Laptops" : titleCase(key))}</strong> · ${escapeHtml(claimValue(place, key))}</span>`,
-        )
-        .join("");
-      return `<div class="result"><button class="heart" aria-label="Favorite ${escapeHtml(place.name)}" data-heart="${place.placeId}">${library[place.placeId]?.lists.includes("Favorites") ? "♥" : "♡"}</button><article class="place-card${selected}" data-place-id="${escapeHtml(place.placeId)}" tabindex="0" role="button" aria-label="View ${escapeHtml(place.name)}"><div class="card-top"><span class="category-icon" aria-hidden="true">${escapeHtml(icon)}</span><div class="card-copy"><h2 class="card-title">${escapeHtml(place.name)}</h2><div class="card-meta">${escapeHtml(category)} · ${escapeHtml(addressFor(place))}</div><div class="freshness-label"><i class="${kind}"></i>${escapeHtml(freshnessCopy(place))}${distance ? `<span class="distance">${escapeHtml(distance)}</span>` : ""}</div></div></div><div class="chips-row">${chips}<span class="attr-chip">${place.open}${distance ? " · ~" + Math.max(1, Math.round(haversine(state.userLocation, place) * 20)) + " min walk" : ""}</span></div></article></div>`;
+      const chips = hang
+        ? hang.labels
+            .slice(0, 3)
+            .map(
+              (label) => `<span class="attr-chip">${escapeHtml(label)}</span>`,
+            )
+            .join("")
+        : amenityKeys
+            .filter((key) => claim(place, key))
+            .slice(0, 3)
+            .map(
+              (key) =>
+                `<span class="attr-chip"><strong>${escapeHtml(key === "laptop_policy" ? "Laptops" : titleCase(key))}</strong> · ${escapeHtml(claimValue(place, key))}</span>`,
+            )
+            .join("");
+      return `<div class="result"><button class="heart" aria-label="Favorite ${escapeHtml(place.name)}" data-heart="${place.placeId}">${library[place.placeId]?.lists.includes("Favorites") ? "♥" : "♡"}</button><article class="place-card${selected}" data-place-id="${escapeHtml(place.placeId)}" tabindex="0" role="button" aria-label="View ${escapeHtml(place.name)}"><div class="card-top"><span class="category-icon" aria-hidden="true">${escapeHtml(icon)}</span><div class="card-copy"><h2 class="card-title">${escapeHtml(place.name)}</h2><div class="card-meta">${escapeHtml(category)} · ${escapeHtml(addressFor(place))}</div><div class="freshness-label"><i class="${kind}"></i>${escapeHtml(freshnessCopy(place))}${distance ? `<span class="distance">${escapeHtml(distance)}</span>` : ""}</div></div></div><div class="chips-row">${discoveryLabels(place)}${chips}<span class="attr-chip">${place.open}${distance ? " · ~" + Math.max(1, Math.round(haversine(state.userLocation, place) * 20)) + " min walk" : ""}</span></div></article></div>`;
     })
     .join("");
   if (places.length > limit) {
@@ -615,10 +658,14 @@ function switchTab(tab, h = "") {
     setTimeout(() => state.map.invalidateSize(), 0);
 }
 function clearFilters() {
+  for (const id of discoveryIds)
+    if (id === "no-spend") $(id).checked = false;
+    else $(id).value = "";
   $("collection").value = "";
   $("purpose").value = "";
   syncVibe("any");
   $("sort").selectedIndex = 0;
+  updateFilterStatus();
   state.hasFitted = false;
   document.getElementById("search-input").value = "";
   state.search = "";
@@ -723,8 +770,12 @@ async function init() {
   if (id) selectPlace(id);
 }
 const $ = (id) => document.getElementById(id);
-let library = JSON.parse(globalThis.localStorage?.getItem("tp-library") || "{}");
-const recent = JSON.parse(globalThis.localStorage?.getItem("tp-recent") || "[]");
+let library = JSON.parse(
+  globalThis.localStorage?.getItem("tp-library") || "{}",
+);
+const recent = JSON.parse(
+  globalThis.localStorage?.getItem("tp-recent") || "[]",
+);
 const lists = () => [
   ...new Set([
     "Favorites",
@@ -744,6 +795,9 @@ function choices() {
 }
 function save(id, list) {
   const entry = (library[id] ??= { lists: [], note: "" });
+  entry.category ??=
+    state.places.find((p) => p.placeId === id)?.category ??
+    state.selectedPlace?.category;
   entry.lists = entry.lists.includes(list)
     ? entry.lists.filter((x) => x !== list)
     : [...entry.lists, list];
@@ -756,14 +810,30 @@ function save(id, list) {
 }
 export function hangout(p, vibe = "any") {
   const { category, profile, live, attributes } = p;
-  if (!["cafe", "park", "public_plaza", "community_space", "bookstore", "library"].includes(category)
-      || p.open === "Reported closed") return null;
-  const outdoor = ["park", "public_plaza"].includes(category);
+  if (
+    ![
+      ...Object.keys(extraTypes),
+      "cafe",
+      "park",
+      "public_plaza",
+      "community_space",
+      "bookstore",
+      "library",
+    ].includes(category) ||
+    p.open === "Reported closed"
+  )
+    return null;
+  const outdoor = [
+    "waterfront",
+    "botanical_garden",
+    "park",
+    "public_plaza",
+  ].includes(category);
   const seats = profile.outdoor === "yes";
   if (vibe === "outdoors" && !outdoor && !seats) return null;
   if (vibe === "chat" && category === "library") return null;
-  const crowd = live.find(x => x.kind === "crowd")?.value;
-  const sound = live.find(x => x.kind === "noise")?.value;
+  const crowd = live.find((x) => x.kind === "crowd")?.value;
+  const sound = live.find((x) => x.kind === "noise")?.value;
   const noise = sound ?? attributes.noise_level?.value;
   const labels = [];
   let fit = 0.38;
@@ -774,7 +844,8 @@ export function hangout(p, vibe = "any") {
   if (noise) {
     labels.push(titleCase(noise) + (sound ? " now" : ""));
     if (/loud/i.test(noise)) fit -= 0.25;
-    if (/quiet/i.test(noise)) fit += vibe === "quiet" ? 0.4 : vibe === "chat" ? -0.15 : 0.1;
+    if (/quiet/i.test(noise))
+      fit += vibe === "quiet" ? 0.4 : vibe === "chat" ? -0.15 : 0.1;
     if (/moderate/i.test(noise) && vibe === "chat") fit += 0.3;
   }
   if (seats || outdoor) {
@@ -790,7 +861,8 @@ export function hangout(p, vibe = "any") {
     fit += 0.1;
   }
   if (vibe === "quiet" && category === "library" && !noise) fit += 0.18;
-  if (vibe === "chat" && ["cafe", "community_space"].includes(category)) fit += 0.12;
+  if (vibe === "chat" && ["cafe", "community_space"].includes(category))
+    fit += 0.12;
   return { labels, fit: Math.max(0.01, Math.min(1, fit)) };
 }
 function score(p) {
@@ -808,15 +880,21 @@ function score(p) {
   const open = ["Open now", "Closing soon"].includes(p.open);
   const value = (k) => p.attributes[k]?.value;
   const purpose = $("purpose").value;
-  const fit = purpose === "hangout" ? hangout(p, state.vibe)?.fit : {
-    "Deep work": /quiet/i.test(quiet) && value("wifi") === true,
-    Study: p.category === "library" || /quiet/i.test(quiet),
-    "Take a call": p.category === "coworking_space",
-    "Meet a friend": ["cafe", "park", "public_plaza"].includes(p.category),
-    "Work for free": p.profile.fee === "no" || p.category === "library",
-    "Work outdoors": p.profile.outdoor === "yes" || p.category === "park",
-    "Late-night work": /24\/7|-(22|23|00|01|02):/.test(value("hours")),
-  }[purpose];
+  const fit = Object.hasOwn(activities, purpose)
+    ? true
+    : purpose === "hangout"
+      ? hangout(p, state.vibe)?.fit
+      : {
+          "Deep work": /quiet/i.test(quiet) && value("wifi") === true,
+          Study: p.category === "library" || /quiet/i.test(quiet),
+          "Take a call": p.category === "coworking_space",
+          "Meet a friend": ["cafe", "park", "public_plaza"].includes(
+            p.category,
+          ),
+          "Work for free": p.profile.fee === "no" || p.category === "library",
+          "Work outdoors": p.profile.outdoor === "yes" || p.category === "park",
+          "Late-night work": /24\/7|-(22|23|00|01|02):/.test(value("hours")),
+        }[purpose];
   if (purpose && !fit) return -Infinity;
   const mode = $("sort").value;
   if (mode === "Nearest") return -(dist ?? 0);
@@ -833,6 +911,9 @@ function score(p) {
     [15, latest ? 1 / (1 + (Date.now() - latest) / 86400000) : null],
   ].filter((t) => t[1] != null);
   return (
+    (mode === "For you"
+      ? preferenceScore(p, state.favorites, state.preferred)
+      : 0) +
     (p.open.includes("closed") || p.open === "Closed now" ? -2 : 0) +
     terms.reduce((n, [w, v]) => n + w * v, 0) /
       (terms.reduce((n, [w]) => n + w, 0) || 1)
@@ -880,6 +961,7 @@ function extras(p) {
    .filter((r) => r[1])
    .map(([k, x]) => "<p>" + k + " · " + E(x) + "</p>")
    .join("")}
+ ${communityPanel(p)}
  <details><summary>Save to a list & private notes</summary>
  ${lists()
    .map(
@@ -917,6 +999,7 @@ function signals(p) {
   );
 }
 function wireExtras(p) {
+  wireCommunity(p);
   const id = p.placeId;
   $("share").onclick = async () => {
     try {
@@ -980,11 +1063,14 @@ async function refreshLive() {
 function syncVibe(vibe) {
   state.vibe = vibe;
   const active = $("purpose").value === "hangout";
+  const leisure = active || Object.hasOwn(activities, $("purpose").value);
   for (const id of ["filter-wifi", "filter-outlets", "filter-laptop"]) {
-    $(id).disabled = active;
-    $(id).closest("label").classList.toggle("hidden", active);
+    $(id).disabled = leisure;
+    $(id).closest("label").classList.toggle("hidden", leisure);
   }
-  document.querySelector(".eyebrow").textContent = active ? "Take a break" : "Places worth staying";
+  document.querySelector(".rail-intro .eyebrow").textContent = leisure
+    ? "Take a break"
+    : "Places worth staying";
   $("vibes").classList.toggle("hidden", !active);
   for (const button of $("vibes").children)
     button.setAttribute("aria-pressed", String(button.dataset.vibe === vibe));
@@ -992,28 +1078,236 @@ function syncVibe(vibe) {
 function setupTheme() {
   const system = matchMedia("(prefers-color-scheme: dark)");
   const apply = () => {
-    const dark = (localStorage.getItem("tp-theme") ?? (system.matches ? "dark" : "light")) === "dark";
+    const dark =
+      (localStorage.getItem("tp-theme") ??
+        (system.matches ? "dark" : "light")) === "dark";
     document.documentElement.dataset.theme = dark ? "dark" : "light";
     $("theme").setAttribute("aria-pressed", String(dark));
     $("theme").title = dark ? "Switch to light mode" : "Switch to dark mode";
-    document.querySelector('meta[name="theme-color"]').content = dark ? "#101915" : "#f7f5ef";
+    document.querySelector('meta[name="theme-color"]').content = dark
+      ? "#101915"
+      : "#f7f5ef";
   };
   $("theme").onclick = () => {
-    localStorage.setItem("tp-theme", document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+    localStorage.setItem(
+      "tp-theme",
+      document.documentElement.dataset.theme === "dark" ? "light" : "dark",
+    );
     apply();
   };
   system.addEventListener("change", apply);
   apply();
 }
+const discoveryIds = ["tag", "group", "events", "no-spend"];
+const preferred = () =>
+  account
+    ? account.preferred
+    : JSON.parse(localStorage.getItem("tp-preferred") || "[]");
+function filters() {
+  return {
+    tag: $("tag").value,
+    group: $("group").value,
+    free: $("no-spend").checked,
+    event: $("events").value,
+    activity: $("purpose").value,
+  };
+}
+function tagOptions(values) {
+  return vibes
+    .map(
+      (t) =>
+        `<label><input type="checkbox" name="tags" value="${t}" ${values.includes(t) ? "checked" : ""}><span>${t}</span></label>`,
+    )
+    .join("");
+}
+function setupDiscovery() {
+  for (const [id, options] of [
+    ["tag", vibes],
+    ["group", Object.keys(groups)],
+    ["events", gatherings],
+    ["purpose", Object.keys(activities)],
+  ])
+    for (const label of options) $(id).add(new Option(label, label));
+  for (const [id, [, label]] of Object.entries(extraTypes))
+    $("filter-category").add(new Option(label, id));
+  for (const id of discoveryIds)
+    $(id).onchange = () => {
+      state.limit = 60;
+      if (state.selectedPlaceId) closeDetail();
+      renderMarkers();
+      renderPlaces();
+    };
+  $("preferred").innerHTML = tagOptions(preferred());
+  $("preferences").onsubmit = async (e) => {
+    e.preventDefault();
+    const tags = new FormData(e.target).getAll("tags");
+    try {
+      if (account) {
+        await api("preferences", { tags, owner: account.user.handle });
+        account.preferred = tags;
+      } else localStorage.setItem("tp-preferred", JSON.stringify(tags));
+      $("sort").value = "For you";
+      $("discover").open = false;
+      renderMarkers();
+      renderPlaces();
+      showToast("Your picks are ready");
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  };
+}
+function discoveryLabels(p) {
+  const { tags, reported, free } = traits(p);
+  const event = p.events?.find((e) =>
+    ["", "any", e.kind].includes($("events").value),
+  );
+  const tagsShown = $("tag").value ? [$("tag").value] : tags.slice(0, 2);
+  const labels = [
+    event && event.kind + " · " + eventDate(event.starts),
+    free,
+    tagsShown.length &&
+      (reported ? "Visitors: " : "Suggested: ") + tagsShown.join(" · "),
+  ];
+  if ($("sort").value === "For you" && state.favorites?.has(p.category))
+    labels.push("Like your favorites");
+  if (
+    $("sort").value === "For you" &&
+    tags.some((t) => state.preferred.includes(t))
+  )
+    labels.push("Your vibe");
+  return labels
+    .filter(Boolean)
+    .map((x) => `<span class="attr-chip discovery-chip">${E(x)}</span>`)
+    .join("");
+}
+const eventDate = (starts) =>
+  new Date(starts).toLocaleString("en-US", {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone: "America/New_York",
+    timeZoneName: "short",
+  });
+function communityPanel(p) {
+  const { tags, reported, free } = traits(p),
+    a = p.atmosphere;
+  const events = (p.events || [])
+    .map(
+      (
+        e,
+      ) => `<article class="event-item"><b>${E(e.title)}</b><br>${E(e.kind)} · ${eventDate(e.starts)}
+ ${account?.myEvents.includes(e.id) ? `<button data-cancel="${e.id}">Cancel event</button>` : ""}</article>`,
+    )
+    .join("");
+  return `<div id="community-panel"><h3>Atmosphere</h3>
+ <p>${reported ? "Visitor tags" : "Suggested by place type"} · ${tags.map(E).join(", ") || "No tags yet"}</p>
+ <p>${free ? E(free) + (free === "Likely no spend" ? " · " + E(p.profile.publicAccess) : "") : a?.paid ? "Visitors report a purchase or fee is required" : "Purchase policy unknown"}</p>
+ ${a ? `<div class="rating-row">${metrics.map((m, i) => `<span>${m}<b>${a.ratings[i]} / 5</b></span>`).join("")}</div><small>${a.count} visitor rating${a.count === 1 ? "" : "s"} in 180 days</small>` : "<p>No ratings yet</p>"}
+ ${
+   account
+     ? `<details id="rate-details"><summary>Rate your visit</summary><form id="rate-form" class="discovery-form">
+ <div class="tag-options">${tagOptions([])}</div>
+ ${metrics.map((m) => `<label>${m}<select required name="${m}"><option value="">Rate 1–5</option>${[1, 2, 3, 4, 5].map((n) => `<option>${n}</option>`).join("")}</select></label>`).join("")}
+ <label>Can you stay without buying anything?<select name="spend"><option value="unknown">Not sure</option><option value="free">Yes</option><option value="paid">No</option></select></label>
+ <button disabled>Save rating</button></form></details>`
+     : ""
+ }
+ <h3>Local events</h3>${events || "<p>No upcoming events listed.</p>"}
+ ${
+   account
+     ? `<details><summary>Add an event</summary><form id="event-form" class="discovery-form">
+ <small>Public listing · Check details with the host.</small>
+ <label>Event name<input required name="title" maxlength="80"></label>
+ <label>Type<select name="kind">${gatherings.map((k) => `<option>${k}</option>`).join("")}</select></label>
+ <label>Starts in your device’s time zone<input required type="datetime-local" name="starts"></label>
+ <button>Publish event</button></form></details>`
+     : '<button id="join-discovery">Sign in to rate or add an event</button>'
+ }
+ </div>`;
+}
+function wireCommunity(p) {
+  if (!account) {
+    $("join-discovery").onclick = () => switchTab("profile");
+    return;
+  }
+  const place = p.placeId,
+    owner = account.user.handle;
+  const rate = $("rate-form");
+  $("rate-details").ontoggle = async (e) => {
+    if (!e.target.open || !rate.querySelector("button").disabled) return;
+    try {
+      const { vote } = await api("rating?place=" + encodeURIComponent(place));
+      if (vote) {
+        rate.querySelector(".tag-options").innerHTML = tagOptions(vote.tags);
+        for (const name of [...metrics, "spend"])
+          rate.elements.namedItem(name).value = vote[name.toLowerCase()];
+      }
+      rate.querySelector("button").disabled = false;
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  };
+  async function update(button, action, body) {
+    button.disabled = true;
+    try {
+      await api(action, { owner, place, ...body });
+      if (action !== "rate") await session();
+      const result = await fetch("/api/places/" + encodeURIComponent(place));
+      const fresh = (await result.json()).place;
+      if (place === state.selectedPlaceId && $("community-panel")) {
+        state.selectedPlace = fresh;
+        $("community-panel").outerHTML = communityPanel(fresh);
+        wireCommunity(fresh);
+      }
+      await fetchPlaces(true);
+      showToast(
+        action === "rate"
+          ? "Rating saved"
+          : action === "event"
+            ? "Event published"
+            : "Event canceled",
+      );
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  }
+  rate.onsubmit = (e) => {
+    e.preventDefault();
+    const f = new FormData(rate);
+    update(e.submitter, "rate", {
+      tags: f.getAll("tags"),
+      ratings: metrics.map((k) => Number(f.get(k))),
+      spend: f.get("spend"),
+    });
+  };
+  $("event-form").onsubmit = (e) => {
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(e.target));
+    update(e.submitter, "event", { ...data, starts: Date.parse(data.starts) });
+  };
+  document.querySelectorAll("[data-cancel]").forEach(
+    (b) =>
+      (b.onclick = () => {
+        if (confirm("Cancel this public event?"))
+          update(b, "cancel-event", { id: Number(b.dataset.cancel) });
+      }),
+  );
+}
 function setup() {
+  setupDiscovery();
   choices();
   syncVibe("any");
-  for (const button of $("vibes").children) button.onclick = () => {
-    syncVibe(button.dataset.vibe);
-    state.limit = 60;
-    renderMarkers();
-    renderPlaces();
-  };
+  for (const button of $("vibes").children)
+    button.onclick = () => {
+      syncVibe(button.dataset.vibe);
+      state.limit = 60;
+      renderMarkers();
+      renderPlaces();
+    };
   for (const id of ["collection", "purpose", "sort"])
     $(id).onchange = () => {
       if (id === "purpose") syncVibe("any");
@@ -1097,6 +1391,7 @@ async function api(path, body) {
     if (res.status === 401 && account) {
       account = null;
       library = guest();
+      $("preferred").innerHTML = tagOptions(preferred());
       choices();
       switchTab("profile");
     }
@@ -1110,6 +1405,7 @@ async function session() {
   if (account?.user.handle !== data.user?.handle) recent.length = 0;
   account = data.user ? data : null;
   library = data.library ?? guest();
+  $("preferred").innerHTML = tagOptions(preferred());
   choices();
 }
 let writes = Promise.resolve();

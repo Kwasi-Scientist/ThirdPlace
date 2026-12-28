@@ -38,15 +38,29 @@
         <button class="tab-btn" data-tab="profile">Profile</button>
       </nav>
       <div class="header-actions">
-      <button id="checks">
-        Community checks <span id="queue-badge" class="badge">0</span>
-      </button>
-      <button id="theme" aria-label="Dark mode" aria-pressed="false">
-        <svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
-          <path class="moon" d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/>
-          <g class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></g>
-        </svg>
-      </button>
+        <button id="checks">
+          Community checks <span id="queue-badge" class="badge">0</span>
+        </button>
+        <button id="theme" aria-label="Dark mode" aria-pressed="false">
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 24 24"
+            width="19"
+            height="19"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+          >
+            <path class="moon" d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z" />
+            <g class="sun">
+              <circle cx="12" cy="12" r="4" />
+              <path
+                d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"
+              />
+            </g>
+          </svg>
+        </button>
       </div>
     </header>
     <main id="network" class="hidden"></main>
@@ -67,9 +81,7 @@
         <div class="rail-intro">
           <p class="eyebrow">Places worth staying</p>
           <h1>Find your next<br /><em>favorite corner.</em></h1>
-          <p>
-            Unwind on your own, catch up with friends or settle in to work.
-          </p>
+          <p>Unwind on your own, catch up with friends or settle in to work.</p>
         </div>
         <div id="filter-bar" class="filter-bar">
           <label class="search-wrap" for="search-input">
@@ -112,7 +124,12 @@
               >Near me
             </button>
           </div>
-          <div id="vibes" class="hidden" role="group" aria-label="Hangout preferences">
+          <div
+            id="vibes"
+            class="hidden"
+            role="group"
+            aria-label="Hangout preferences"
+          >
             <button data-vibe="any" aria-pressed="true">Any vibe</button>
             <button data-vibe="quiet" aria-pressed="false">Quiet time</button>
             <button data-vibe="chat" aria-pressed="false">Catch up</button>
@@ -144,6 +161,7 @@
         <div class="tools">
           <select id="sort" aria-label="Sort places">
             <option>Recommended</option>
+            <option>For you</option>
             <option>Nearest</option>
             <option>Open now</option>
             <option>Most reliable</option>
@@ -164,6 +182,40 @@
           <select id="collection" aria-label="Saved lists"></select>
           <button id="add">+ Add a place</button>
         </div>
+        <details id="discover">
+          <summary>
+            Vibes, groups &amp; events <span id="discovery-count"></span>
+          </summary>
+          <div class="discover-grid">
+            <select id="tag" aria-label="Vibe">
+              <option value="">Any vibe</option>
+            </select>
+            <select id="group" aria-label="Group size">
+              <option value="">Any group size</option>
+            </select>
+            <select id="events" aria-label="Local events">
+              <option value="">All places</option>
+              <option value="any">Upcoming events</option>
+            </select>
+            <label><input type="checkbox" id="no-spend" /> No spend</label>
+          </div>
+          <p>
+            Vibes and activities are suggestions unless reported. No spend
+            includes public libraries and public outdoor spaces. Check group
+            rules before visiting.
+          </p>
+          <details>
+            <summary>Personalize For you</summary>
+            <form id="preferences">
+              <p>
+                Pick your favorite vibes. We’ll also use the types of places you
+                favorite.
+              </p>
+              <div class="tag-options" id="preferred"></div>
+              <button>Save &amp; show picks</button>
+            </form>
+          </details>
+        </details>
         <div class="results-heading">
           <div>
             <span id="places-count">0</span> places

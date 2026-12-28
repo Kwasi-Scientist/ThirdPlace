@@ -73,7 +73,13 @@ export function createAppServer({
       resolve(__dirname, "../node_modules", x.replace("/", "/dist/")),
     ]),
   );
-  const staticRoutes = new Set(["/", "/index.html", "/app.js", "/styles.css"]);
+  const staticRoutes = new Set([
+    "/",
+    "/index.html",
+    "/app.js",
+    "/discovery.js",
+    "/styles.css",
+  ]);
 
   return http.createServer(async (req, res) => {
     try {

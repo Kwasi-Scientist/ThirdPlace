@@ -60,6 +60,31 @@ test("social account boundaries", async (t) => {
   await c("login", credentials);
   await a("edit", { name: "Alice", bio: "hidden", private: true });
   const place = store.listPlaces()[0].placeId;
+  await client()("rate", { place }, 401);
+  await a("preferences", { owner: "alice", tags: ["Cozy"] });
+  assert.deepEqual((await a("me")).preferred, ["Cozy"]);
+  assert.deepEqual((await b("me")).preferred, []);
+  const review = {
+    place,
+    owner: "alice",
+    tags: ["Social"],
+    ratings: [3, 5, 4],
+    spend: "free",
+  };
+  await b("rate", review, 409);
+  await a("rate", review);
+  assert.equal((await a("rating?place=" + place)).vote.social, 4);
+  assert.equal((await b("rating?place=" + place)).vote, null);
+  await a("event", {
+    place,
+    owner: "alice",
+    title: "Quiz",
+    kind: "Trivia",
+    starts: now + 300000,
+  });
+  const eventId = (await a("me")).myEvents[0];
+  await b("cancel-event", { owner: "bob", id: eventId }, 404);
+  await a("cancel-event", { owner: "alice", id: eventId });
   await a("save", { owner: "bob", place, lists: [] }, 409);
   await a("save", {
     owner: "alice",
