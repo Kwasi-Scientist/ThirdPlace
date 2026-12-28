@@ -79,6 +79,109 @@ const MIGRATIONS = [
       }
     },
   },
+  {
+    id: 2,
+    name: "phase3b_community",
+    apply(db) {
+      const columns = (table) =>
+        db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+      const add = (table, column, spec) => {
+        if (!columns(table).includes(column))
+          db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${spec}`);
+      };
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS collections(
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          owner TEXT NOT NULL REFERENCES members(handle),
+          title TEXT NOT NULL,
+          description TEXT NOT NULL DEFAULT '',
+          visibility TEXT NOT NULL DEFAULT 'private',
+          share_token TEXT,
+          cover BLOB,
+          created INTEGER NOT NULL,
+          updated INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS collections_owner ON collections(owner, updated DESC);
+        CREATE INDEX IF NOT EXISTS collections_visibility ON collections(visibility, updated DESC);
+        CREATE TABLE IF NOT EXISTS collection_places(
+          collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+          place TEXT NOT NULL REFERENCES places(place_id),
+          note TEXT NOT NULL DEFAULT '',
+          added_by TEXT NOT NULL,
+          added_at INTEGER NOT NULL,
+          PRIMARY KEY(collection_id, place)
+        );
+        CREATE TABLE IF NOT EXISTS collection_members(
+          collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+          handle TEXT NOT NULL REFERENCES members(handle),
+          role TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'pending',
+          PRIMARY KEY(collection_id, handle)
+        );
+        CREATE TABLE IF NOT EXISTS collection_follows(
+          owner TEXT NOT NULL REFERENCES members(handle),
+          collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+          created INTEGER NOT NULL,
+          PRIMARY KEY(owner, collection_id)
+        );
+        CREATE TABLE IF NOT EXISTS collection_saves(
+          owner TEXT NOT NULL REFERENCES members(handle),
+          collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+          created INTEGER NOT NULL,
+          PRIMARY KEY(owner, collection_id)
+        );
+        CREATE TABLE IF NOT EXISTS collection_notes(
+          owner TEXT NOT NULL REFERENCES members(handle),
+          collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+          place TEXT NOT NULL,
+          note TEXT NOT NULL DEFAULT '',
+          PRIMARY KEY(owner, collection_id, place)
+        );
+        CREATE TABLE IF NOT EXISTS event_rsvps(
+          event_id INTEGER NOT NULL,
+          owner TEXT NOT NULL REFERENCES members(handle),
+          status TEXT NOT NULL,
+          remind INTEGER NOT NULL DEFAULT 0,
+          created INTEGER NOT NULL,
+          PRIMARY KEY(event_id, owner)
+        );
+        CREATE TABLE IF NOT EXISTS event_invites(
+          event_id INTEGER NOT NULL,
+          handle TEXT NOT NULL REFERENCES members(handle),
+          PRIMARY KEY(event_id, handle)
+        );
+        CREATE TABLE IF NOT EXISTS event_updates(
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          event_id INTEGER NOT NULL,
+          owner TEXT NOT NULL,
+          body TEXT NOT NULL,
+          created INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS place_photos(
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          place TEXT NOT NULL REFERENCES places(place_id),
+          owner TEXT NOT NULL REFERENCES members(handle),
+          category TEXT NOT NULL DEFAULT 'atmosphere',
+          caption TEXT NOT NULL DEFAULT '',
+          attribution TEXT NOT NULL DEFAULT '',
+          photo BLOB NOT NULL,
+          status TEXT NOT NULL DEFAULT 'published',
+          created INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS place_photos_place ON place_photos(place, created DESC);
+        CREATE INDEX IF NOT EXISTS event_rsvps_owner ON event_rsvps(owner, status);
+      `);
+      if (columns("events").length) {
+        add("events", "description", "TEXT NOT NULL DEFAULT ''");
+        add("events", "cost", "TEXT NOT NULL DEFAULT 'unknown'");
+        add("events", "capacity", "INTEGER");
+        add("events", "attendee_visibility", "TEXT NOT NULL DEFAULT 'counts'");
+        add("events", "canceled", "INTEGER NOT NULL DEFAULT 0");
+        add("events", "invite_only", "INTEGER NOT NULL DEFAULT 0");
+        add("events", "updated", "INTEGER");
+      }
+    },
+  },
 ];
 
 export function migrate(db) {

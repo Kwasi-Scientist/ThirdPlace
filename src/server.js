@@ -106,6 +106,9 @@ export function createAppServer({
     "/home.js",
     "/profile.js",
     "/checkin.js",
+    "/collections.js",
+    "/events.js",
+    "/place.js",
   ]);
 
   return http.createServer(async (req, res) => {

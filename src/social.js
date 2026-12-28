@@ -5,6 +5,9 @@ import { reputation } from "./reputation.js";
 import { checkins } from "./checkins.js";
 import { feed } from "./feed.js";
 import { profiles } from "./profiles.js";
+import { collections } from "./collections.js";
+import { events } from "./events.js";
+import { placePhotos } from "./place-photos.js";
 import { processImage } from "./media.js";
 import argon from "argon2";
 import sharp from "sharp";
@@ -38,6 +41,9 @@ export function social(store) {
   const checkinApi = checkins(db, reputationApi);
   const profileApi = profiles(db, reputationApi);
   const feedApi = feed(db, updates);
+  const collectionApi = collections(db);
+  const eventApi = events(db);
+  const photoApi = placePhotos(db, store);
   const limits = new Map();
   function limited(key, n, now) {
     for (const [k, v] of limits) if (v.end <= now) limits.delete(k);
@@ -124,7 +130,7 @@ export function social(store) {
             one("SELECT tags FROM preferences WHERE owner=?", me)?.tags ?? "[]",
           ),
           myEvents: all(
-            "SELECT id FROM events WHERE owner=? AND starts>?",
+            "SELECT id FROM events WHERE owner=? AND starts>? AND canceled=0",
             me,
             now,
           ).map((r) => r.id),
@@ -133,7 +139,42 @@ export function social(store) {
           followers,
         });
       }
+      if (action === "collection") {
+        const data = collectionApi.read(url.searchParams, me);
+        return data ? ok(data) : fail(404, "Collection unavailable");
+      }
+      if (action === "collection-cover") {
+        const cover = collectionApi.cover(url.searchParams, me);
+        if (!cover) return fail(404, "Cover unavailable");
+        res.writeHead(200, {
+          "Content-Type": "image/webp",
+          "Cross-Origin-Resource-Policy": "same-origin",
+        });
+        return res.end(cover);
+      }
+      if (action === "events")
+        return ok(eventApi.list(url.searchParams, me, now));
+      if (action === "event") {
+        const data = eventApi.read(url.searchParams.get("id"), me, now);
+        return data ? ok(data) : fail(404, "Event unavailable");
+      }
+      if (action === "place-page") {
+        const data = photoApi.page(url.searchParams.get("id"));
+        return data ? ok({ ...data, signedIn: !!me }) : fail(404, "Place unavailable");
+      }
+      if (action === "place-photo") {
+        const photo = photoApi.photo(url.searchParams.get("id"));
+        if (!photo) return fail(404, "Photo unavailable");
+        res.writeHead(200, {
+          "Content-Type": "image/webp",
+          "Cross-Origin-Resource-Policy": "same-origin",
+        });
+        return res.end(photo);
+      }
       if (!me) return fail(401, "Sign in first");
+      if (action === "collections")
+        return ok({ ...collectionApi.list(me), invites: collectionApi.invites(me) });
+      if (action === "my-events") return ok(eventApi.mine(me, now));
       if (["posts", "notifications", "post-photo"].includes(action)) {
         const data = updates.read(action, url.searchParams, me);
         if (action !== "post-photo") return ok(data);
@@ -251,6 +292,23 @@ export function social(store) {
         return fail(400, "Use a valid image under 5 MB and 20 megapixels");
       }
     }
+    if (action === "collection-cover" && me) {
+      if (
+        !["image/jpeg", "image/png", "image/webp"].includes(
+          req.headers["content-type"],
+        )
+      )
+        return fail(415, "Use JPEG, PNG or WebP");
+      if (limited("photos:" + me, 12, now))
+        return fail(429, "Please try again later");
+      try {
+        const data = await read(req, 5 * 1024 * 1024, true);
+        await collectionApi.saveCover(data, Number(url.searchParams.get("id")), me);
+        return ok();
+      } catch {
+        return fail(400, "Use a valid image under 5 MB and 20 megapixels");
+      }
+    }
     if (action === "cover" && me) {
       if (
         !["image/jpeg", "image/png", "image/webp"].includes(
@@ -275,7 +333,10 @@ export function social(store) {
     }
     let b;
     try {
-      b = await read(req, action === "post" ? 7100000 : 65536);
+      b = await read(
+        req,
+        action === "post" || action === "place-photo" ? 7100000 : 65536,
+      );
       if (!b || Array.isArray(b) || typeof b !== "object") throw Error();
     } catch {
       return fail(400, "Invalid request");
@@ -360,6 +421,34 @@ export function social(store) {
       const result = info.submit(action, b, me, now);
       if (result[0] === 200 && action === "rate")
         reputationApi.record(me, "rating", b.place, now);
+      if (result[0] === 200 && action === "event" && Array.isArray(b.invites)) {
+        const created = one(
+          "SELECT id FROM events WHERE place=? AND title=? AND starts=?",
+          b.place,
+          String(b.title || "").trim(),
+          b.starts,
+        );
+        if (created)
+          for (const handle of b.invites.slice(0, 40)) {
+            const invited = clean(handle, 24).toLowerCase();
+            if (one("SELECT 1 FROM members WHERE handle=?", invited))
+              run(
+                "INSERT OR IGNORE INTO event_invites(event_id,handle) VALUES(?,?)",
+                created.id,
+                invited,
+              );
+          }
+      }
+      return send(res, ...result);
+    }
+    if (action.startsWith("collection-"))
+      return send(res, ...(await collectionApi.write(action, b, me, now)));
+    if (action.startsWith("event-"))
+      return send(res, ...eventApi.write(action, b, me, now));
+    if (action === "place-photo") {
+      const result = await photoApi.create(b, me, now);
+      if (result[0] === 201)
+        reputationApi.record(me, "photo", "place-" + result[1].id, now);
       return send(res, ...result);
     }
     if (
@@ -399,6 +488,7 @@ export function social(store) {
         ? b.category
         : "other";
       if (!type || !target) return fail(400, "Choose what to report");
+      if (type === "photo") photoApi.report(target);
       run(
         "INSERT OR REPLACE INTO content_flags VALUES(?,?,?,?,?,?)",
         me,

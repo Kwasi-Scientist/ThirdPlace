@@ -11,6 +11,10 @@ export const gatherings = [
   "Trivia",
   "Open mic",
   "Community gathering",
+  "Study session",
+  "Walking group",
+  "Board game night",
+  "Photography meetup",
 ];
 export const metrics = ["Welcoming", "Comfortable", "Social"];
 export const extraTypes = {

@@ -6,11 +6,23 @@ export function discovery(db) {
  CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,place TEXT,owner TEXT,kind TEXT,title TEXT COLLATE NOCASE,starts INTEGER, UNIQUE(place,title,starts));
  CREATE INDEX IF NOT EXISTS event_dates ON events(place,starts);
  CREATE TABLE IF NOT EXISTS preferences(owner TEXT PRIMARY KEY,tags TEXT);`);
+  const eventColumns = db.prepare("PRAGMA table_info(events)").all().map((c) => c.name);
+  const addEvent = (column, spec) => {
+    if (!eventColumns.includes(column))
+      db.exec(`ALTER TABLE events ADD COLUMN ${column} ${spec}`);
+  };
+  addEvent("description", "TEXT NOT NULL DEFAULT ''");
+  addEvent("cost", "TEXT NOT NULL DEFAULT 'unknown'");
+  addEvent("capacity", "INTEGER");
+  addEvent("attendee_visibility", "TEXT NOT NULL DEFAULT 'counts'");
+  addEvent("canceled", "INTEGER NOT NULL DEFAULT 0");
+  addEvent("invite_only", "INTEGER NOT NULL DEFAULT 0");
+  addEvent("updated", "INTEGER");
   const votes = db.prepare(
     "SELECT tags,welcoming,comfortable,social,spend FROM atmosphere WHERE place=? AND updated>?",
   );
   const upcoming = db.prepare(
-    "SELECT id,kind,title,starts FROM events WHERE place=? AND starts>? ORDER BY starts",
+    "SELECT id,kind,title,starts,description,cost,capacity,attendee_visibility,canceled,invite_only,owner FROM events WHERE place=? AND starts>? AND canceled=0 ORDER BY starts",
   );
   const mine = db.prepare(
     "SELECT tags,welcoming,comfortable,social,spend FROM atmosphere WHERE place=? AND owner=?",
@@ -72,8 +84,11 @@ export function discovery(db) {
     if (action === "cancel-event") {
       if (
         !Number.isSafeInteger(b.id) ||
-        !db.prepare("DELETE FROM events WHERE id=? AND owner=?").run(b.id, me)
-          .changes
+        !db
+          .prepare(
+            "UPDATE events SET canceled=1, updated=? WHERE id=? AND owner=? AND canceled=0",
+          )
+          .run(now, b.id, me).changes
       )
         return [404, { error: "Event unavailable" }];
       return ok;
@@ -91,15 +106,42 @@ export function discovery(db) {
       return bad("Choose an event within the next year");
     if (
       db
-        .prepare("SELECT count(*) n FROM events WHERE owner=? AND starts>?")
+        .prepare(
+          "SELECT count(*) n FROM events WHERE owner=? AND starts>? AND canceled=0",
+        )
         .get(me, now).n >= 20
     )
       return bad("Limit of 20 upcoming events");
+    const cost = ["free", "paid", "unknown"].includes(b.cost) ? b.cost : "unknown";
+    const visibility = ["private", "counts", "names"].includes(b.attendeeVisibility)
+      ? b.attendeeVisibility
+      : "counts";
+    const capacity =
+      b.capacity == null || b.capacity === ""
+        ? null
+        : Number(b.capacity);
+    if (capacity != null && (!Number.isInteger(capacity) || capacity < 1 || capacity > 500))
+      return bad("Choose a capacity from 1 to 500");
+    const description =
+      typeof b.description === "string" ? b.description.trim().slice(0, 500) : "";
     return db
       .prepare(
-        "INSERT OR IGNORE INTO events(place,owner,kind,title,starts) VALUES(?,?,?,?,?)",
+        `INSERT OR IGNORE INTO events(place,owner,kind,title,starts,description,cost,capacity,attendee_visibility,canceled,invite_only,updated)
+         VALUES(?,?,?,?,?,?,?,?,?,0,?,?)`,
       )
-      .run(b.place, me, b.kind, b.title.trim(), b.starts).changes
+      .run(
+        b.place,
+        me,
+        b.kind,
+        b.title.trim(),
+        b.starts,
+        description,
+        cost,
+        capacity,
+        visibility,
+        b.inviteOnly ? 1 : 0,
+        now,
+      ).changes
       ? ok
       : [409, { error: "Already listed" }];
   }

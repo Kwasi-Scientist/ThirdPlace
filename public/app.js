@@ -12,6 +12,13 @@ import {
 import { feedTabs, feedSkeleton, emptyFeed, feedCard } from "./home.js";
 import { profilePage, settingsPage, visitsPage } from "./profile.js";
 import { checkinPanel, readPhoto } from "./checkin.js";
+import {
+  collectionsHome,
+  collectionPage,
+  drawCollectionMap,
+} from "./collections.js";
+import { eventsHome, eventPage } from "./events.js";
+import { placeGallery } from "./place.js";
 const state = {
   vibe: "any",
   region: "",
@@ -641,6 +648,10 @@ function switchTab(tab, h = "") {
     "visits",
     "notifications",
     "thread",
+    "collections",
+    "collection",
+    "events",
+    "event",
   ].includes(tab);
   $("network").classList.toggle("hidden", !social);
   $("regions").classList.toggle("hidden", social);
@@ -778,8 +789,13 @@ async function init() {
     renderPlaces();
   });
   await Promise.all([fetchPlaces(), fetchQueue()]);
-  const id = new URLSearchParams(location.search).get("place");
+  const params = new URLSearchParams(location.search);
+  const id = params.get("place");
   if (id) selectPlace(id);
+  const share = params.get("share");
+  if (share) switchTab("collection", "share:" + share);
+  const eventId = params.get("event");
+  if (eventId) switchTab("event", eventId);
 }
 const $ = (id) => document.getElementById(id);
 let library = JSON.parse(
@@ -966,13 +982,14 @@ function extras(p) {
     ["Hours", p.attributes.hours?.value],
   ];
   return `<section class="extras">
- ${photo ? `<a href="${E(photo.source)}" target="_blank" rel="noopener"><img src="${E(photo.url)}" alt="${E(p.name)}">${E(photo.author)} · Wikimedia Commons</a> <a href="${E(photo.terms || photo.source)}">${E(photo.license)}</a>` : `<div class="placeholder">${E(categoryFor(p)[0])} · No photo yet</div>`}
+ <div id="place-gallery"><div class="placeholder place-placeholder">${E(categoryFor(p)[0])} · Loading photos…</div></div>
  <strong>${E(p.open)}</strong> · ${E([v.neighborhood, v.city || titleCase(p.region), v.zip].filter(Boolean).join(" "))}
  <div class="actions">${site} ${phone} <a href="https://maps.apple.com/?daddr=${p.lat},${p.lon}" target="_blank" rel="noopener">Apple Maps ↗</a><button id="share">Copy link</button></div>
  ${rows
    .filter((r) => r[1])
    .map(([k, x]) => "<p>" + k + " · " + E(x) + "</p>")
    .join("")}
+ ${account ? `<p><button type="button" data-add-to-collection="${E(id)}">Add to a collection</button></p>` : ""}
  ${account ? checkinPanel(id) : ""}
  ${postComposer(p)}
  ${communityPanel(p)}
@@ -1012,10 +1029,45 @@ function signals(p) {
       .join("") || "No recent reports"
   );
 }
+async function loadPlacePage(p) {
+  const root = $("place-gallery");
+  if (!root) return;
+  try {
+    const page = await api("place-page?id=" + encodeURIComponent(p.placeId));
+    if (state.selectedPlaceId !== p.placeId) return;
+    root.outerHTML = placeGallery(page, p, {
+      E: escapeHtml,
+      categoryLabel: categoryFor(p)[0],
+    });
+    const form = document.querySelector(".place-photo-form");
+    if (form)
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        if (!account) return switchTab("profile");
+        try {
+          const photo = await readPhoto(form.photo.files[0]);
+          await api("place-photo", {
+            place: p.placeId,
+            photo,
+            category: form.category.value,
+            caption: form.caption.value,
+            attribution: form.attribution.value,
+          });
+          showToast("Photo added to this place");
+          loadPlacePage(p);
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      };
+  } catch (err) {
+    root.innerHTML = `<div class="placeholder place-placeholder">${escapeHtml(categoryFor(p)[0])} · No photographs yet</div>`;
+  }
+}
 function wireExtras(p) {
   if (account) loadWall(document.querySelector(".post-box .wall"));
   else $("sign-in-post").onclick = () => switchTab("profile");
   wireCommunity(p);
+  loadPlacePage(p);
   const id = p.placeId;
   $("share").onclick = async () => {
     try {
@@ -1502,7 +1554,38 @@ async function network(tab, h = "") {
           : "") +
         (rows.join("") ||
           "<p>Tap a heart on the map’s results to get started.</p>") +
+        `<div class="feed-actions"><button data-open-collections>Collections</button><button data-open-events>Events</button></div>` +
         control("explore", "Explore places");
+    } else if (tab === "collection") {
+      const share = h.startsWith("share:") ? h.slice(6) : "";
+      const data = await api(
+        share
+          ? "collection?share=" + encodeURIComponent(share)
+          : "collection?id=" + encodeURIComponent(h),
+      );
+      html = collectionPage(data, { E, placeLink });
+      queueMicrotask(() => drawCollectionMap(data.places));
+    } else if (tab === "events") {
+      const params = new URLSearchParams(h || "");
+      const data = await api("events?" + params);
+      const mine = account ? await api("my-events") : null;
+      html = eventsHome(
+        data,
+        mine,
+        {
+          view: params.get("view") || "list",
+          region: params.get("region") || "",
+          kind: params.get("kind") || "",
+          cost: params.get("cost") || "",
+        },
+        { E },
+      );
+    } else if (tab === "event") {
+      html = eventPage(await api("event?id=" + encodeURIComponent(h)), {
+        E,
+        placeLink,
+        member,
+      });
     } else if (!account) html = auth();
     else if (tab === "notifications") html = await inbox();
     else if (tab === "thread")
@@ -1515,7 +1598,9 @@ async function network(tab, h = "") {
       html = visitsPage(visits, { E, relativeDate, placeLink });
       queueMicrotask(() => drawVisitMap(visits.places));
     }
-    else if (tab === "profile") {
+    else if (tab === "collections") {
+      html = collectionsHome(await api("collections"), { E });
+    } else if (tab === "profile") {
       const profile = h
         ? await api("profile?user=" + encodeURIComponent(h))
         : account.user;
@@ -1889,15 +1974,129 @@ function socialUI() {
           ? "Open a place, then use Check in. Visits stay private."
           : "Open a place to share a post or photo.",
       );
-    } else if (choice === "event" || choice === "collection") {
-      showToast(
-        choice === "event"
-          ? "Open a place to add a gathering. Full event tools arrive in the next milestone."
-          : "Name a list from a place’s save menu. Shared collections arrive in the next milestone.",
-      );
+    } else if (choice === "event") {
+      switchTab("events");
+    } else if (choice === "collection") {
+      switchTab("collections");
+    }
+  });
+  document.addEventListener("change", async (e) => {
+    const field = e.target.closest("[data-collection-note]");
+    if (!field || !account) return;
+    try {
+      await api("collection-note", {
+        id: Number(field.dataset.collectionNote),
+        place: field.dataset.place,
+        note: field.value,
+      });
+    } catch (err) {
+      showToast(err.message, true);
     }
   });
   document.addEventListener("click", async (e) => {
+    const communityBtn = e.target.closest(
+      "[data-open-collections],[data-open-events],[data-collection],[data-collection-respond],[data-collection-follow],[data-collection-save],[data-copy-share],[data-revoke-share],[data-collection-remove],[data-event],[data-rsvp],[data-share-event],[data-report-photo],[data-add-to-collection]",
+    );
+    if (communityBtn) {
+      try {
+        if (communityBtn.dataset.openCollections !== undefined)
+          return switchTab(account ? "collections" : "profile");
+        if (communityBtn.dataset.openEvents !== undefined) return switchTab("events");
+        if (communityBtn.dataset.collection)
+          return switchTab("collection", communityBtn.dataset.collection);
+        if (communityBtn.dataset.event)
+          return switchTab("event", communityBtn.dataset.event);
+        if (!account) return switchTab("profile");
+        if (communityBtn.dataset.collectionRespond) {
+          await api("collection-respond", {
+            id: Number(communityBtn.dataset.collectionRespond),
+            accept: communityBtn.dataset.accept === "1",
+          });
+          return switchTab("collections");
+        }
+        if (communityBtn.dataset.collectionFollow) {
+          const id = Number(communityBtn.dataset.collectionFollow);
+          const current = await api("collection?id=" + id);
+          await api("collection-follow", { id, on: !current.following });
+          return switchTab("collection", String(id));
+        }
+        if (communityBtn.dataset.collectionSave) {
+          const id = Number(communityBtn.dataset.collectionSave);
+          const current = await api("collection?id=" + id);
+          await api("collection-save", { id, on: !current.saved });
+          return switchTab("collection", String(id));
+        }
+        if (communityBtn.dataset.copyShare) {
+          await navigator.clipboard.writeText(
+            location.origin + "/?share=" + communityBtn.dataset.copyShare,
+          );
+          showToast("Share link copied");
+          return;
+        }
+        if (communityBtn.dataset.revokeShare) {
+          await api("collection-share", {
+            id: Number(communityBtn.dataset.revokeShare),
+            revoke: true,
+          });
+          showToast("Share link revoked");
+          return switchTab("collection", communityBtn.dataset.revokeShare);
+        }
+        if (communityBtn.dataset.collectionRemove) {
+          await api("collection-place", {
+            id: Number(communityBtn.dataset.collectionRemove),
+            place: communityBtn.dataset.place,
+            remove: true,
+          });
+          return switchTab("collection", communityBtn.dataset.collectionRemove);
+        }
+        if (communityBtn.dataset.rsvp) {
+          await api("event-rsvp", {
+            id: Number(communityBtn.dataset.rsvp),
+            status: communityBtn.dataset.status,
+            remind: communityBtn.dataset.remind === "1",
+          });
+          showToast("RSVP saved");
+          return switchTab("event", communityBtn.dataset.rsvp);
+        }
+        if (communityBtn.dataset.shareEvent) {
+          await navigator.clipboard.writeText(
+            location.origin + "/?event=" + communityBtn.dataset.shareEvent,
+          );
+          showToast("Event link copied");
+          return;
+        }
+        if (communityBtn.dataset.reportPhoto) {
+          const reason = prompt("Why should we review this photo?");
+          if (!reason) return;
+          await api("report-content", {
+            type: "photo",
+            target: communityBtn.dataset.reportPhoto,
+            category: "inappropriate",
+            reason,
+          });
+          showToast("Photo reported");
+          return;
+        }
+        if (communityBtn.dataset.addToCollection) {
+          const data = await api("collections");
+          const names = data.mine.map((c) => `${c.id}: ${c.title}`).join("\n");
+          const choice = prompt(
+            "Add to which collection?\n" + (names || "Create a collection first."),
+          );
+          const id = Number(String(choice || "").split(":")[0]);
+          if (!id) return;
+          await api("collection-place", {
+            id,
+            place: communityBtn.dataset.addToCollection,
+          });
+          showToast("Added to collection");
+          return;
+        }
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return;
+    }
     const feedBtn = e.target.closest("[data-feed],[data-feed-refresh],[data-feed-more],[data-save-place],[data-share-post],[data-report-post],[data-share-visit],[data-nearby-locate]");
     if (!feedBtn) return;
     try {
@@ -2053,6 +2252,61 @@ function socialUI() {
       if (form.id === "avatar") await api("avatar", b.photo);
       if (form.id === "cover") await api("cover", b.photo);
       if (form.id === "password") await api("password", b);
+      if (form.id === "collection-create") {
+        const created = await api("collection-create", b);
+        showToast("Collection created");
+        return switchTab("collection", String(created.id));
+      }
+      if (form.id === "collection-edit") {
+        await api("collection-edit", { ...b, id: Number(form.dataset.id) });
+        if (form.cover.files[0])
+          await api(
+            "collection-cover?id=" + encodeURIComponent(form.dataset.id),
+            form.cover.files[0],
+          );
+        showToast("Collection saved");
+        return switchTab("collection", form.dataset.id);
+      }
+      if (form.id === "collection-invite") {
+        await api("collection-invite", { ...b, id: Number(form.dataset.id) });
+        showToast("Invitation sent");
+        return switchTab("collection", form.dataset.id);
+      }
+      if (form.id === "collection-add") {
+        await api("collection-place", { ...b, id: Number(form.dataset.id) });
+        showToast("Place added");
+        return switchTab("collection", form.dataset.id);
+      }
+      if (form.id === "event-filters") {
+        const params = new URLSearchParams(b);
+        return switchTab("events", params.toString());
+      }
+      if (form.id === "event-create") {
+        if (!account) return switchTab("profile");
+        await api("event", {
+          owner: account.user.handle,
+          ...b,
+          starts: Date.parse(b.starts),
+          capacity: b.capacity ? Number(b.capacity) : null,
+          inviteOnly: !!form.inviteOnly.checked,
+          invites: String(b.invites || "")
+            .split(",")
+            .map((x) => x.trim())
+            .filter(Boolean),
+        });
+        showToast("Gathering published");
+        return switchTab("events");
+      }
+      if (form.id === "event-update") {
+        await api("event-update", { id: Number(form.dataset.id), body: b.body });
+        showToast("Update posted");
+        return switchTab("event", form.dataset.id);
+      }
+      if (form.id === "event-invite") {
+        await api("event-invite", { id: Number(form.dataset.id), handle: b.handle });
+        showToast("Invitation sent");
+        return switchTab("event", form.dataset.id);
+      }
       showToast(form.id === "credentials" ? "Signed in" : "Changes saved");
       switchTab("profile");
     } catch (err) {

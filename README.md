@@ -44,7 +44,11 @@ Run `node src/cli.js serve --port 3015 --db data/review.db` for the earlier revi
 
 Home now has For You, Following, and Nearby feeds. Nearby uses a coarse browser location when available, otherwise the selected Explore region. Profiles are separate from account settings, with visibility controls, badges, and a private visit history. Check-ins are private by default. Reputation rewards useful contributions and never overrides contradictory place evidence.
 
-Phase 3B will add collaborative collections, expanded events, and location galleries. Phase 3C will add the moderation dashboard, richer notifications, and scheduled freshness jobs.
+### Phase 3B
+
+Collections can be private, unlisted, or public, with collaborators, revocable share links, follows, saves, personal notes, and a map. Events have list and calendar discovery, RSVP, reminders, capacity, host updates, and private invitations. Gatherings can only be created at existing places. Location pages show photo galleries, community uploads, similar nearby places, and when details were last verified.
+
+Phase 3C will add the moderation dashboard, richer notifications, and scheduled freshness jobs.
 
 Run `node src/moderate.js data/review.db` to list pending suggestions. Append a numeric submission ID and published, duplicate or rejected to decide. Publishing a closure or duplicate report hides the target listing. Corrections require manual review. Initial answers stay in the review record.
 
