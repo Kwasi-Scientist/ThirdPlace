@@ -1,4 +1,5 @@
 import { gatherings } from "./discovery.js";
+import { placePicker } from "./collections.js";
 
 const eventDate = (starts) =>
   new Date(starts).toLocaleString("en-US", {
@@ -9,7 +10,7 @@ const eventDate = (starts) =>
     timeZone: "America/New_York",
   });
 
-export function eventsHome(data, mine, filters, { E }) {
+export function eventsHome(data, mine, filters, { E, signedIn }) {
   const items = data.items || [];
   const days = new Map();
   for (const event of items) {
@@ -37,10 +38,12 @@ export function eventsHome(data, mine, filters, { E }) {
       <label>Cost<select name="cost"><option value="">Any cost</option><option value="free" ${filters.cost === "free" ? "selected" : ""}>Free</option><option value="paid" ${filters.cost === "paid" ? "selected" : ""}>Paid</option></select></label>
       <button>Filter</button>
     </form>
-    <form id="event-create" class="socialcard">
+    ${
+      signedIn
+        ? `<form id="event-create" class="socialcard">
       <h2>Create a gathering</h2>
       <p>Choose an existing place. ThirdPlace does not invent venues or events.</p>
-      <label>Place ID<input name="place" required></label>
+      ${placePicker()}
       <label>Event name<input name="title" required maxlength="80"></label>
       <label>Type<select name="kind">${gatherings.map((k) => `<option>${k}</option>`).join("")}</select></label>
       <label>Starts<input required type="datetime-local" name="starts"></label>
@@ -51,7 +54,9 @@ export function eventsHome(data, mine, filters, { E }) {
       <label><input type="checkbox" name="inviteOnly"> Private invitations only</label>
       <label>Invite usernames<input name="invites" placeholder="optional, comma separated"></label>
       <button class="primary">Publish gathering</button>
-    </form>
+    </form>`
+        : ""
+    }
     ${
       mine?.reminders?.length
         ? `<section class="socialcard"><h2>Reminders</h2>${mine.reminders.map(card).join("")}</section>`
@@ -62,6 +67,10 @@ export function eventsHome(data, mine, filters, { E }) {
         ? `<section class="socialcard"><h2>Your upcoming events</h2>${
             [...(mine.hosting || []), ...(mine.going || [])]
               .filter((event) => event.upcoming)
+              .filter(
+                (event, index, rows) =>
+                  rows.findIndex((row) => row.id === event.id) === index,
+              )
               .map(card)
               .join("") || "<p>No upcoming events on your calendar.</p>"
           }</section>`
@@ -76,7 +85,8 @@ export function eventsHome(data, mine, filters, { E }) {
     }`;
 }
 
-export function eventPage(event, { E, placeLink, member }) {
+export function eventPage(event, { E, placeLink, member, me }) {
+  const host = me && me === event.owner;
   return `<p class="eyebrow">${E(event.kind)}</p>
     <h1>${E(event.title)}</h1>
     <p>${eventDate(event.starts)} · ${placeLink(event.place, event.placeName)}</p>
@@ -93,25 +103,33 @@ export function eventPage(event, { E, placeLink, member }) {
         ? `<p>${event.attendees.map((a) => "@" + E(a.owner) + " · " + E(a.status)).join("<br>")}</p>`
         : ""
     }
-    <div class="feed-actions">
+    ${
+      event.canceled
+        ? ""
+        : `<div class="feed-actions">
       <button data-rsvp="${event.id}" data-status="interested">Interested</button>
       <button data-rsvp="${event.id}" data-status="going">Going</button>
       <button data-rsvp="${event.id}" data-status="none">Clear RSVP</button>
       <button data-rsvp="${event.id}" data-status="${event.mine?.status || "interested"}" data-remind="1">Remind me</button>
       <button data-share-event="${event.id}">Share</button>
       <button data-report-event="${event.id}">Report event</button>
-    </div>
+    </div>`
+    }
     ${
       event.updates?.length
         ? `<section class="socialcard"><h2>Updates</h2>${event.updates.map((u) => `<p>${E(u.body)}</p>`).join("")}</section>`
         : ""
     }
-    <form id="event-update" class="socialcard" data-id="${event.id}">
+    ${
+      host
+        ? `<form id="event-update" class="socialcard" data-id="${event.id}">
       <label>Host update<textarea name="body" maxlength="500"></textarea></label>
       <button>Post update</button>
     </form>
     <form id="event-invite" class="socialcard" data-id="${event.id}">
       <label>Invite a member<input name="handle" maxlength="24"></label>
       <button>Send invitation</button>
-    </form>`;
+    </form>`
+        : ""
+    }`;
 }

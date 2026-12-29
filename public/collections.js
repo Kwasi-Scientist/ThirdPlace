@@ -1,3 +1,90 @@
+export function bindPlacePickers(root, { E }) {
+  for (const results of root.querySelectorAll(".place-pick-results")) {
+    const form = results.closest("form");
+    const query = form?.placeQuery;
+    const place = form?.place;
+    const chosen = form?.querySelector(".place-pick-chosen");
+    if (!query || !place || !chosen) continue;
+    let timer = 0;
+    let search = 0;
+    const close = () => {
+      search++;
+      clearTimeout(timer);
+      results.hidden = true;
+      results.innerHTML = "";
+    };
+    query.addEventListener("input", () => {
+      place.value = "";
+      chosen.hidden = true;
+      chosen.textContent = "";
+      const q = query.value.trim();
+      if (q.length < 2) return close();
+      clearTimeout(timer);
+      const current = ++search;
+      timer = setTimeout(async () => {
+        try {
+          const res = await fetch("/api/places?q=" + encodeURIComponent(q));
+          if (!res.ok) throw new Error("Place search failed");
+          const data = await res.json();
+          if (current !== search) return;
+          const needle = q.toLowerCase();
+          const rank = (item) => {
+            const name = String(item.name || "").toLowerCase();
+            return name === needle ? 0 : name.startsWith(needle) ? 1 : name.includes(needle) ? 2 : 3;
+          };
+          const rows = (data.places || [])
+            .sort((a, b) => rank(a) - rank(b))
+            .slice(0, 8);
+          results.hidden = false;
+          results.innerHTML = rows.length
+            ? rows
+                .map((item) => {
+                  const region = item.region
+                    ? item.region[0].toUpperCase() + item.region.slice(1)
+                    : "";
+                  const where =
+                    item.profile?.neighborhood ||
+                    item.attributes?.address?.value ||
+                    region;
+                  return `<button type="button" data-pick-place="${E(item.placeId)}" data-pick-name="${E(item.name)}">${E(item.name)}${where ? " · " + E(where) : ""}</button>`;
+                })
+                .join("")
+            : "<p>No matching places.</p>";
+        } catch {
+          if (current !== search) return;
+          results.hidden = false;
+          results.innerHTML = "<p>Place search is unavailable.</p>";
+        }
+      }, 250);
+    });
+    query.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") close();
+      if (place.value || !["Enter", "ArrowDown"].includes(event.key)) return;
+      event.preventDefault();
+      results.querySelector("[data-pick-place]")?.focus();
+    });
+    results.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-pick-place]");
+      if (!button) return;
+      place.value = button.dataset.pickPlace;
+      query.value = button.dataset.pickName;
+      chosen.hidden = false;
+      chosen.textContent = "Selected " + button.dataset.pickName;
+      close();
+      query.focus();
+    });
+  }
+}
+
+export function placePicker() {
+  return `<label>Place
+      <input type="search" name="placeQuery" placeholder="Search by name or neighborhood" autocomplete="off">
+      <input type="hidden" name="place">
+    </label>
+    <p class="place-pick-chosen" role="status" hidden></p>
+    <div class="place-pick-results" aria-live="polite" hidden></div>`;
+}
+
 export function collectionsHome(data, { E }) {
   const section = (title, rows) =>
     `<section class="socialcard"><h2>${title}</h2>${
@@ -72,7 +159,7 @@ export function collectionPage(c, { E, placeLink }) {
       c.role === "owner" || c.role === "editor"
         ? `<form id="collection-add" class="socialcard" data-id="${c.id}">
             <h2>Add a place</h2>
-            <label>Place ID<input name="place" required placeholder="Open a place and copy its link id"></label>
+            ${placePicker()}
             <label>Collection note<input name="note" maxlength="300"></label>
             <button>Add place</button>
           </form>`

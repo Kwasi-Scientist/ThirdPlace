@@ -16,6 +16,7 @@ import {
   collectionsHome,
   collectionPage,
   drawCollectionMap,
+  bindPlacePickers,
 } from "./collections.js";
 import { eventsHome, eventPage } from "./events.js";
 import { placeGallery } from "./place.js";
@@ -1041,7 +1042,13 @@ async function loadPlacePage(p) {
     root.outerHTML = placeGallery(page, p, {
       E: escapeHtml,
       categoryLabel: categoryFor(p)[0],
+      similarLabel: (item) => categoryFor(item)[1],
     });
+    document
+      .querySelectorAll('.place-destination [data-act="place"]')
+      .forEach((button) => {
+        button.onclick = () => selectPlace(button.dataset.user);
+      });
     const form = document.querySelector(".place-photo-form");
     if (form)
       form.onsubmit = async (e) => {
@@ -1585,13 +1592,14 @@ async function network(tab, h = "") {
           kind: params.get("kind") || "",
           cost: params.get("cost") || "",
         },
-        { E },
+        { E, signedIn: !!account },
       );
     } else if (tab === "event") {
       html = eventPage(await api("event?id=" + encodeURIComponent(h)), {
         E,
         placeLink,
         member,
+        me: account?.user.handle,
       });
     } else if (!account) html = auth();
     else if (tab === "notifications") html = await inbox();
@@ -1625,6 +1633,7 @@ async function network(tab, h = "") {
     }
     if (version === socialVersion) {
       root.innerHTML = html;
+      bindPlacePickers(root, { E: escapeHtml });
       loadWall(root.querySelector(".wall"));
       root.scrollTop = 0;
     }
@@ -2259,8 +2268,9 @@ function socialUI() {
     e.preventDefault();
     const form = e.target,
       b = Object.fromEntries(new FormData(form));
-    const btn = form.querySelector("button");
-    btn.disabled = true;
+    delete b.placeQuery;
+    const btn = form.querySelector("button:not([type='button'])");
+    if (btn) btn.disabled = true;
     try {
       if (form.id === "find") {
         const { users } = await api(
@@ -2353,6 +2363,7 @@ function socialUI() {
         return switchTab("collection", form.dataset.id);
       }
       if (form.id === "collection-add") {
+        if (!b.place) throw new Error("Choose a place from the search results");
         await api("collection-place", { ...b, id: Number(form.dataset.id) });
         showToast("Place added");
         return switchTab("collection", form.dataset.id);
@@ -2363,6 +2374,7 @@ function socialUI() {
       }
       if (form.id === "event-create") {
         if (!account) return switchTab("profile");
+        if (!b.place) throw new Error("Choose a place from the search results");
         await api("event", {
           owner: account.user.handle,
           ...b,
@@ -2392,7 +2404,7 @@ function socialUI() {
     } catch (err) {
       showToast(err.message, true);
     } finally {
-      btn.disabled = false;
+      if (btn) btn.disabled = false;
     }
   };
   $("network").onclick = async (e) => {

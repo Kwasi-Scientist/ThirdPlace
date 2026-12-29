@@ -137,9 +137,11 @@ test("events support RSVP, capacity, privacy, cancel and discovery filters", asy
   await alice("cancel-event", { owner: "alice", id: event.id });
   const after = await bob("events?kind=Book club");
   assert.equal(
-    after.items.find((row) => row.id === event.id)?.canceled,
-    true,
+    after.items.find((row) => row.id === event.id),
+    undefined,
   );
+  const canceled = await bob("event?id=" + event.id);
+  assert.equal(canceled.canceled, true);
 });
 
 test("place pages expose galleries, similar places and photo reports", async (t) => {
@@ -179,6 +181,31 @@ test("place pages expose galleries, similar places and photo reports", async (t)
     origin + "/api/social/place-photo?id=" + created.id,
   );
   assert.equal(hidden.status, 404);
+});
+
+test("similar nearby places rank the same category first, then distance", async (t) => {
+  const { store, client } = await fixture(t);
+  const add = (placeId, category, offset) =>
+    store.upsertPlace({
+      placeId,
+      name: placeId,
+      category,
+      lat: 41.2 + offset,
+      lon: -73.8,
+      region: "westchester-test",
+    });
+  add("origin", "library", 0);
+  add("near-cafe", "cafe", 0.001);
+  add("mid-park", "park", 0.002);
+  add("far-library", "library", 0.01);
+  add("mid-library", "library", 0.005);
+  add("outside-library", "library", 0.1);
+  const { similar } = await client()("place-page?id=origin");
+  assert.deepEqual(
+    similar.map((row) => row.place),
+    ["mid-library", "far-library", "near-cafe", "mid-park"],
+  );
+  assert.deepEqual(Object.keys(similar[0]).sort(), ["category", "meters", "name", "place"]);
 });
 
 test("external event sources stay disconnected until licensing is confirmed", async () => {

@@ -55,10 +55,15 @@ export function placePhotos(db, store) {
         name: other.name,
         category: other.category,
         meters: haversineMeters(place.lat, place.lon, other.lat, other.lon),
+        sameCategory: other.category === place.category,
       }))
       .filter((other) => other.meters <= 2500)
-      .sort((a, b) => a.meters - b.meters)
-      .slice(0, 4);
+      .sort((a, b) => {
+        if (a.sameCategory !== b.sameCategory) return a.sameCategory ? -1 : 1;
+        return a.meters - b.meters;
+      })
+      .slice(0, 4)
+      .map(({ sameCategory, ...item }) => item);
   }
 
   function page(placeId) {

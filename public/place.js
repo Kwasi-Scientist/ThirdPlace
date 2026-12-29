@@ -7,7 +7,7 @@ const categories = [
   "outdoor",
 ];
 
-export function placeGallery(page, place, { E, categoryLabel }) {
+export function placeGallery(page, place, { E, categoryLabel, similarLabel }) {
   const slides = [];
   if (place.profile?.photo)
     slides.push({
@@ -54,7 +54,7 @@ export function placeGallery(page, place, { E, categoryLabel }) {
     ${(page.similar || [])
       .map(
         (item) =>
-          `<p><button class="text-btn" data-act="place" data-user="${E(item.place)}">${E(item.name)}</button> · ${Math.max(1, Math.round(item.meters))} m</p>`,
+          `<p><button class="text-btn" data-act="place" data-user="${E(item.place)}">${E(item.name)}</button> · ${E(similarLabel(item))} · ${Math.max(1, Math.round(item.meters))} m</p>`,
       )
       .join("") || "<p>No similar places nearby yet.</p>"}
   </section>`;

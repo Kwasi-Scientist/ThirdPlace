@@ -1325,6 +1325,21 @@ dialog label {
   margin: 16px 0;
   overflow-wrap: anywhere;
 }
+.place-pick-results {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0 12px;
+}
+.place-pick-results[hidden] {
+  display: none;
+}
+.place-pick-results button {
+  text-align: left;
+}
+.place-pick-chosen {
+  margin: 6px 0 0;
+  color: var(--moss);
+}
 .feed-tabs {
   display: flex;
   flex-wrap: wrap;

@@ -116,7 +116,7 @@ export function events(db) {
     const to = Number(params.get("to")) || now + 366 * 86400000;
     const rows = all(
       `SELECT e.*, p.region FROM events e JOIN places p ON p.place_id=e.place
-       WHERE e.starts>=? AND e.starts<=? AND p.status IN ('active','unverified')
+       WHERE e.starts>=? AND e.starts<=? AND e.canceled=0 AND p.status IN ('active','unverified')
        ORDER BY e.starts LIMIT 200`,
       from,
       to,
